@@ -1,0 +1,139 @@
+/**
+ * End-to-end smoke test: starts the real MCP server over stdio, connects as a client
+ * (as Claude Code would) and creates, edits, previews, audits, exports and analyzes sounds.
+ *
+ *   node scripts/smoke.ts [workspace-dir]     (default: a temp folder)
+ *
+ * Preview images are written to <workspace>/.tonequill/smoke/. Every preset is also created
+ * as presets/<name>, so the player has a gallery to show.
+ */
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { PRESET_NAMES } from "../src/core/presets.ts";
+
+const repo = fileURLToPath(new URL("..", import.meta.url));
+const dir = path.resolve(process.argv[2] ?? (await mkdtemp(path.join(os.tmpdir(), "tonequill-smoke-"))));
+const shots = path.join(dir, ".tonequill", "smoke");
+await mkdir(shots, { recursive: true });
+
+const env: Record<string, string> = {};
+for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
+env.TONEQUILL_NO_PLAYER = "1";
+
+const client = new Client({ name: "tonequill-smoke", version: "0.0.0" });
+await client.connect(
+  new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(repo, "src", "mcp", "server.ts"), "--dir", dir],
+    env,
+    stderr: "inherit",
+  }),
+);
+
+type Item = { type: string; text?: string; data?: string };
+let shot = 0;
+async function call(name: string, args: Record<string, unknown>, expectError = false, quiet = false): Promise<string> {
+  const r = (await client.callTool({ name, arguments: args })) as { content: Item[]; isError?: boolean };
+  const text = r.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
+  for (const img of r.content.filter((c) => c.type === "image")) {
+    const file = path.join(shots, `${String(++shot).padStart(2, "0")}-${name}.png`);
+    await writeFile(file, Buffer.from(img.data!, "base64"));
+    console.log(`  [image] ${file}`);
+  }
+  if (expectError) assert.ok(r.isError, `${name} should have failed`);
+  else assert.ok(!r.isError, `${name} failed:\n${text}`);
+  if (!quiet) console.log(`\n▶ ${name}${expectError ? " (expected error)" : ""}\n${text}`);
+  return text;
+}
+
+const SCRATCH = ["smoke/coin", "smoke/zap", "smoke/zap2", "smoke/zap-renamed", "smoke/steps"];
+for (const n of SCRATCH) await client.callTool({ name: "manage_sound", arguments: { action: "delete", name: n } });
+
+const tools = (await client.listTools()).tools.map((t) => t.name);
+console.log(`Tools (${tools.length}): ${tools.join(", ")}`);
+assert.equal(tools.length, 12);
+
+await call("guide", { topic: "workflow" }, false, true);
+await call("guide", { topic: "all" }, false, true);
+
+let t = await call("create_sfx", { name: "smoke/coin", preset: "coin", preview: true });
+assert.match(t, /Pitch: B5 → E6/);
+assert.match(t, /target -16/);
+
+t = await call("create_sfx", {
+  name: "smoke/zap",
+  spec: {
+    category: "weapon",
+    notes: "Smoke-test zap",
+    layers: [
+      { name: "body", wave: "saw", freq: [[0, 1800], [0.2, 200]], length: 0.2, env: { decay: 0.2, sustain: 0 }, fx: [{ type: "lowpass", cutoff: 4000, q: 3 }] },
+    ],
+  },
+});
+assert.match(t, /Created "smoke\/zap"/);
+
+await call("create_sfx", { name: "smoke/zap", preset: "laser" }, true);
+t = await call("create_sfx", { name: "smoke/bad", spec: { layers: [{ wave: "sine", length: 0.1, env: { atack: 0.1 } }] } }, true);
+assert.match(t, /atack/);
+
+t = await call("edit_sfx", {
+  name: "smoke/zap",
+  layers: [{ action: "add", layer: { name: "click", wave: "noise", length: 0.01, env: { attack: 0, decay: 0.01, sustain: 0 }, gain: -6 } }],
+  set: [
+    { path: "layers.body.env.decay", value: 0.25 },
+    { path: "master.fx.0", value: { type: "reverb", mix: 0.12 } },
+    { path: "variations", value: 3 },
+    { path: "master.pitch", value: { rand: [-1, 1] } },
+  ],
+  preview: true,
+});
+assert.match(t, /layers: body, click/);
+assert.match(t, /3 variations/);
+
+const before = await readFile(path.join(dir, "smoke", "zap.sfx.json"), "utf8");
+t = await call("edit_sfx", { name: "smoke/zap", set: [{ path: "layers.body.freq", value: "Q9" }] }, true);
+assert.match(t, /not a note/);
+assert.equal(await readFile(path.join(dir, "smoke", "zap.sfx.json"), "utf8"), before, "a rejected edit must not change the file");
+
+t = await call("render_preview", { name: "smoke/zap", layers: true });
+assert.match(t, /0:body peak/);
+await call("render_preview", { name: "smoke/zap", variation: 2, from: 0, to: 0.05 });
+await call("create_sfx", { name: "smoke/steps", preset: "footstep" });
+await call("render_preview", { name: "smoke/steps", variations: true });
+
+await call("audit", { name: "smoke/steps" });
+t = await call("get_sfx", { name: "smoke/zap" });
+assert.match(t, /"name": "click"/);
+
+t = await call("export", { name: "smoke/steps", format: "godot-randomizer", randomPitch: 1 });
+assert.match(t, /steps_5\.wav/);
+assert.match(t, /steps\.tres/);
+const tres = await readFile(path.join(dir, "exports", "smoke", "steps.tres"), "utf8");
+assert.match(tres, /streams_count = 5/);
+await call("export", { name: "smoke/coin", format: "wav", sampleRate: 48000, bitDepth: 24 });
+t = await call("analyze_wav", { path: "exports/smoke/coin.wav" });
+assert.match(t, /48000 Hz, 24-bit/);
+assert.match(t, /B5 → E6/);
+
+await call("manage_sound", { action: "duplicate", name: "smoke/zap", to: "smoke/zap2" });
+await call("manage_sound", { action: "rename", name: "smoke/zap2", to: "smoke/zap-renamed" });
+await call("manage_sound", { action: "notes", name: "smoke/zap-renamed", notes: "renamed copy" });
+t = await call("manage_sound", { action: "undo", name: "smoke/zap" });
+assert.match(t, /Restored/);
+t = await call("get_sfx", { name: "smoke/zap" });
+assert.doesNotMatch(t, /"name": "click"/, "undo restores the version before the edit");
+await call("manage_sound", { action: "delete", name: "smoke/zap-renamed" });
+t = await call("play", { name: "smoke/coin" });
+assert.match(t, /disabled/);
+
+for (const p of PRESET_NAMES) await call("create_sfx", { name: `presets/${p}`, preset: p, overwrite: true }, false, true);
+t = await call("list_sounds", {});
+assert.ok(t.includes(`presets/${PRESET_NAMES.at(-1)}`));
+
+await client.close();
+console.log(`\nSmoke test passed. Workspace: ${dir}`);

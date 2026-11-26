@@ -1,0 +1,40 @@
+{
+  "name": "tonequill",
+  "version": "0.1.0",
+  "description": "Local, open-source sound-effects studio that Claude Code (or any MCP client) designs in: procedural synthesis, a live browser player and game-ready exports.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "mcp": "node src/mcp/server.ts",
+    "player": "node src/viewer/main.ts",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "smoke": "node scripts/smoke.ts",
+    "typecheck": "tsc --noEmit",
+    "docs": "node scripts/docs.ts"
+  },
+  "keywords": [
+    "sfx",
+    "sound-design",
+    "synthesizer",
+    "mcp",
+    "mcp-server",
+    "claude",
+    "claude-code",
+    "gamedev",
+    "godot",
+    "game-audio"
+  ],
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "pngjs": "^7.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.10",
+    "@types/pngjs": "^6.0.5",
+    "typescript": "^7.0.2"
+  }
+}

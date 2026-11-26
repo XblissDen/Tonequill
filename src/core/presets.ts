@@ -1,0 +1,322 @@
+/** Starting points for common game sounds. Claude creates from one, then shapes it. */
+import type { SfxSpec } from "./sfx.ts";
+
+export const PRESETS: Record<string, SfxSpec> = {
+  blank: {
+    category: "other",
+    layers: [{ name: "tone", wave: "sine", freq: "A4", length: 0.25, env: { attack: 0.003, decay: 0.25, sustain: 0, release: 0.05 } }],
+  },
+
+  coin: {
+    category: "pickup",
+    notes: "Classic two-note coin: a square wave jumping from B5 to E6.",
+    layers: [
+      {
+        name: "body",
+        wave: "square",
+        freq: [[0, "B5"], [0.07, "E6", "step"]],
+        length: 0.32,
+        env: { attack: 0.001, hold: 0.06, decay: 0.26, sustain: 0, release: 0.04 },
+      },
+    ],
+  },
+
+  powerup: {
+    category: "pickup",
+    notes: "Rising major arpeggio over an upward slide, with a short echo.",
+    layers: [
+      {
+        name: "arp",
+        wave: "pulse",
+        duty: 0.25,
+        freq: [[0, "C5"], [0.6, "C6"]],
+        arp: { steps: [0, 4, 7, 12], rate: 24 },
+        length: 0.55,
+        env: { attack: 0.003, release: 0.12 },
+        gain: [[0, 0], [0.4, 0], [0.55, -8]],
+      },
+    ],
+    master: { fx: [{ type: "delay", time: 0.11, feedback: 0.3, mix: 0.22 }] },
+  },
+
+  jump: {
+    category: "movement",
+    notes: "Short upward pulse sweep.",
+    variations: 3,
+    layers: [
+      {
+        name: "sweep",
+        wave: "pulse",
+        duty: 0.3,
+        freq: [[0, { rand: [170, 210] }], [{ rand: [0.15, 0.19] }, { rand: [480, 640] }]],
+        length: { rand: [0.18, 0.22] },
+        env: { attack: 0.002, decay: 0.2, sustain: 0, release: 0.03 },
+        fx: [{ type: "lowpass", cutoff: 5000 }],
+      },
+    ],
+  },
+
+  laser: {
+    category: "weapon",
+    notes: "Falling saw zap through a closing resonant filter, with a noise click on top.",
+    variations: 3,
+    master: { pitch: { rand: [-1, 1] } },
+    layers: [
+      {
+        name: "zap",
+        wave: "saw",
+        freq: [[0, { rand: [1600, 2000] }], [0.22, 180]],
+        length: 0.22,
+        env: { attack: 0.001, decay: 0.22, sustain: 0, release: 0.02 },
+        fx: [{ type: "lowpass", cutoff: [[0, 9000], [0.2, { rand: [900, 1800] }]], q: { rand: [1.5, 3] } }],
+      },
+      {
+        name: "click",
+        wave: "noise",
+        length: 0.012,
+        env: { attack: 0, decay: 0.012, sustain: 0, release: 0.005 },
+        gain: -8,
+        fx: [{ type: "highpass", cutoff: 3000 }],
+      },
+    ],
+  },
+
+  explosion: {
+    category: "explosion",
+    notes: "Crack + low thump + filtered rumble that darkens, with a little room.",
+    variations: 3,
+    layers: [
+      {
+        name: "crack",
+        wave: "noise",
+        length: 0.04,
+        env: { attack: 0, decay: 0.05, sustain: 0, release: 0.02 },
+        fx: [{ type: "highpass", cutoff: 1500 }],
+        gain: -3,
+      },
+      {
+        name: "thump",
+        wave: "sine",
+        freq: [[0, { rand: [130, 160] }], [0.25, 55]],
+        length: 0.3,
+        env: { attack: 0.001, decay: 0.3, sustain: 0, release: 0.05 },
+      },
+      {
+        name: "rumble",
+        wave: "brown",
+        length: 0.25,
+        env: { attack: 0.003, hold: 0.05, decay: 1.1, sustain: 0, release: 0.2 },
+        fx: [
+          { type: "lowpass", cutoff: [[0, { rand: [2200, 3200] }], [1.2, 140]] },
+          { type: "drive", amount: 0.45 },
+          { type: "highpass", cutoff: 50 },
+        ],
+      },
+    ],
+    master: { fx: [{ type: "reverb", size: 0.6, damp: 0.5, mix: 0.15 }] },
+  },
+
+  hit: {
+    category: "hit",
+    notes: "Punchy impact: band-passed noise smack over a short pitch-dropping thump.",
+    variations: 4,
+    layers: [
+      {
+        name: "smack",
+        wave: "noise",
+        length: 0.05,
+        env: { attack: 0, decay: 0.08, sustain: 0, release: 0.02 },
+        fx: [{ type: "bandpass", cutoff: { rand: [700, 1300] }, q: 1.2 }],
+      },
+      {
+        name: "thump",
+        wave: "sine",
+        freq: [[0, { rand: [150, 190] }], [0.1, 70]],
+        length: 0.12,
+        env: { attack: 0.001, decay: 0.12, sustain: 0, release: 0.03 },
+        gain: -2,
+      },
+    ],
+    master: { fx: [{ type: "drive", amount: 0.3 }] },
+  },
+
+  hurt: {
+    category: "creature",
+    notes: "Retro damage yelp: falling square with fast rough vibrato and a lo-fi crush.",
+    variations: 3,
+    layers: [
+      {
+        name: "yelp",
+        wave: "square",
+        freq: [[0, { rand: [650, 760] }], [0.25, 240]],
+        length: 0.24,
+        env: { attack: 0.002, decay: 0.26, sustain: 0, release: 0.03 },
+        vibrato: { rate: 32, depth: 1.5 },
+      },
+      {
+        name: "grit",
+        wave: "noise",
+        length: 0.06,
+        env: { attack: 0, decay: 0.08, sustain: 0, release: 0.02 },
+        gain: -10,
+        fx: [{ type: "bandpass", cutoff: 2500, q: 0.8 }],
+      },
+    ],
+    master: { fx: [{ type: "crush", bits: 8, rate: 16000 }] },
+  },
+
+  "ui-click": {
+    category: "ui",
+    notes: "Tiny soft click for buttons and hovers.",
+    layers: [
+      {
+        name: "tick",
+        wave: "triangle",
+        freq: [[0, 2200], [0.025, 1500]],
+        length: 0.02,
+        env: { attack: 0.001, decay: 0.03, sustain: 0, release: 0.01 },
+      },
+      {
+        name: "air",
+        wave: "noise",
+        length: 0.006,
+        env: { attack: 0, decay: 0.006, sustain: 0, release: 0.003 },
+        gain: -14,
+        fx: [{ type: "highpass", cutoff: 5000 }],
+      },
+    ],
+  },
+
+  "ui-confirm": {
+    category: "ui",
+    notes: "Two rising notes (a fourth up): positive, short.",
+    layers: [
+      {
+        name: "notes",
+        wave: "triangle",
+        freq: [[0, "E6"], [0.06, "A6", "step"]],
+        length: 0.16,
+        env: { attack: 0.002, hold: 0.04, decay: 0.12, sustain: 0.2, release: 0.06 },
+      },
+      {
+        name: "shine",
+        wave: "sine",
+        freq: [[0, "E7"], [0.06, "A7", "step"]],
+        length: 0.12,
+        env: { attack: 0.002, decay: 0.1, sustain: 0, release: 0.04 },
+        gain: -14,
+      },
+    ],
+  },
+
+  "ui-cancel": {
+    category: "ui",
+    notes: "Two falling notes: back / cancel / close.",
+    layers: [
+      {
+        name: "notes",
+        wave: "triangle",
+        freq: [[0, "A5"], [0.06, "E5", "step"]],
+        length: 0.15,
+        env: { attack: 0.002, hold: 0.03, decay: 0.12, sustain: 0.15, release: 0.05 },
+      },
+    ],
+  },
+
+  "ui-error": {
+    category: "ui",
+    notes: "Low double buzz: denied / not enough money.",
+    layers: [
+      {
+        name: "buzz",
+        wave: "square",
+        freq: "E3",
+        length: 0.07,
+        env: { attack: 0.002, release: 0.02 },
+        repeat: { times: 2, interval: 0.11 },
+        fx: [{ type: "lowpass", cutoff: 2500 }],
+      },
+    ],
+  },
+
+  footstep: {
+    category: "footstep",
+    notes: "Soft dirt/grass step: short filtered noise crunch over a low tap.",
+    variations: 5,
+    layers: [
+      {
+        name: "crunch",
+        wave: "noise",
+        length: { rand: [0.035, 0.06] },
+        env: { attack: 0.003, decay: 0.06, sustain: 0, release: 0.02 },
+        fx: [{ type: "bandpass", cutoff: { rand: [1200, 2200] }, q: 0.9 }],
+        gain: { rand: [-2, 0] },
+      },
+      {
+        name: "tap",
+        wave: "sine",
+        freq: [[0, { rand: [110, 140] }], [0.05, 70]],
+        length: 0.05,
+        env: { attack: 0.002, decay: 0.05, sustain: 0, release: 0.02 },
+        gain: { rand: [-12, -8] },
+      },
+    ],
+  },
+
+  whoosh: {
+    category: "movement",
+    notes: "Swing / dash: band-passed noise sweeping up and down with a swell.",
+    variations: 3,
+    layers: [
+      {
+        name: "air",
+        wave: "pink",
+        length: 0.3,
+        env: { attack: 0.12, decay: 0.18, sustain: 0, release: 0.05, curve: "lin" },
+        fx: [{ type: "bandpass", cutoff: [[0, 400], [0.15, { rand: [2000, 2800] }, "smooth"], [0.35, 600, "smooth"]], q: 1.6 }],
+      },
+    ],
+  },
+
+  magic: {
+    category: "magic",
+    notes: "Sparkle: bell-like FM arpeggio climbing fast, with echo and room.",
+    layers: [
+      {
+        name: "bells",
+        wave: "sine",
+        freq: "C5",
+        arp: { steps: [0, 7, 12, 16, 19, 24], rate: 26, loop: false },
+        fm: { ratio: 3.5, index: [[0, 2.5], [0.5, 0.3]] },
+        length: 0.35,
+        env: { attack: 0.002, decay: 0.3, sustain: 0.3, release: 0.25 },
+        tremolo: { rate: 14, depth: 0.3 },
+      },
+    ],
+    master: {
+      fx: [
+        { type: "delay", time: 0.09, feedback: 0.35, mix: 0.25, tone: 5000 },
+        { type: "reverb", size: 0.7, damp: 0.4, mix: 0.25 },
+        { type: "lowpass", cutoff: 7000 },
+      ],
+    },
+  },
+
+  alarm: {
+    category: "alert",
+    notes: "Two-tone warning siren.",
+    layers: [
+      {
+        name: "siren",
+        wave: "square",
+        freq: "A5",
+        arp: { steps: [0, -5], rate: 7 },
+        length: 0.85,
+        env: { attack: 0.005, release: 0.05 },
+        fx: [{ type: "lowpass", cutoff: 4000 }],
+      },
+    ],
+  },
+};
+
+export const PRESET_NAMES = Object.keys(PRESETS);

@@ -1,0 +1,728 @@
+/**
+ * The `*.sfx.json` format: a sound effect described as synth layers plus a master chain.
+ *
+ * A stored spec may contain random ranges ({rand: [min, max]}) and choices ({pick: [...]}) anywhere
+ * a value is expected. `resolveSfx` rolls them for one variation (deterministic per seed, variation
+ * and JSON path, so editing one value does not reshuffle the others) and returns plain numbers
+ * ready for the synth.
+ */
+import { z } from "zod";
+import { isNote, noteToFreq } from "./notes.ts";
+
+export const FORMAT_VERSION = 1;
+export const MAX_SECONDS = 12;
+export const MAX_LAYERS = 12;
+export const MAX_VARIATIONS = 16;
+
+export const WAVES = ["sine", "triangle", "saw", "square", "pulse", "noise", "pink", "brown", "chipnoise", "metal"] as const;
+export type Wave = (typeof WAVES)[number];
+export const NOISE_WAVES: readonly Wave[] = ["noise", "pink", "brown"];
+
+export const CATEGORIES = [
+  "ui",
+  "pickup",
+  "movement",
+  "footstep",
+  "hit",
+  "weapon",
+  "explosion",
+  "magic",
+  "creature",
+  "alert",
+  "ambience",
+  "other",
+] as const;
+export type Category = (typeof CATEGORIES)[number];
+
+/** Default loudness targets (max momentary loudness, LUFS) per category: relative levels for a consistent set. */
+export const LOUDNESS_TARGET: Record<Category, number> = {
+  ui: -20,
+  pickup: -16,
+  movement: -18,
+  footstep: -21,
+  hit: -14,
+  weapon: -15,
+  explosion: -12,
+  magic: -17,
+  creature: -16,
+  alert: -16,
+  ambience: -24,
+  other: -16,
+};
+
+/** Typical upper length per category in seconds (audit hint, not a rule). */
+export const TYPICAL_LENGTH: Record<Category, number> = {
+  ui: 0.35,
+  pickup: 0.9,
+  movement: 0.8,
+  footstep: 0.4,
+  hit: 0.8,
+  weapon: 1.5,
+  explosion: 3.5,
+  magic: 2.5,
+  creature: 2,
+  alert: 2,
+  ambience: 12,
+  other: 12,
+};
+
+export const CURVES = ["lin", "exp", "step", "smooth"] as const;
+export type Curve = (typeof CURVES)[number];
+
+// ---------- schemas (stored / input form) ----------
+
+const zRand = z
+  .object({ rand: z.tuple([z.number(), z.number()]) })
+  .strict()
+  .describe("Random value in [min, max], rolled per variation.");
+const zPick = z
+  .object({ pick: z.array(z.union([z.number(), z.string()])).min(1).max(64) })
+  .strict()
+  .describe("Random choice from the list, rolled per variation.");
+
+const VALUE_HINT = 'a number, {"rand": [min, max]} or {"pick": [a, b, ...]}';
+const PARAM_HINT = `${VALUE_HINT}, a note like "C5" (freq only), or [[time, value], [time, value, curve], ...] points`;
+
+export const zNum = z.union([z.number(), zRand, zPick], { error: `Expected ${VALUE_HINT}.` });
+const zValue = z.union([z.number(), z.string(), zRand, zPick]);
+const zPoint = z.union([z.tuple([zNum, zValue]), z.tuple([zNum, zValue, z.enum(CURVES)])], {
+  error: 'A point is [time, value] or [time, value, "lin"|"exp"|"step"|"smooth"].',
+});
+export const zParam = z
+  .union([zValue, z.array(zPoint).min(1).max(256)], { error: `Expected ${PARAM_HINT}.` })
+  .describe(
+    'A constant, or breakpoints [[t, v], [t, v, curve]] over time (seconds from the layer start; master: from the sound start). The curve of a point shapes the segment that ends there: "lin", "exp" (default for freq and cutoff), "step" (jump at that time), "smooth".',
+  );
+
+const zFilterFx = (type: "lowpass" | "highpass" | "bandpass" | "notch") =>
+  z
+    .object({
+      type: z.literal(type),
+      cutoff: zParam.describe("Hz; sweep with points."),
+      q: zParam.optional().describe("Resonance 0.5–20 (default 0.707)."),
+      slope: z.union([z.literal(12), z.literal(24)]).optional().describe("dB/octave (default 12)."),
+    })
+    .strict();
+const zEqFx = (type: "peak" | "lowshelf" | "highshelf") =>
+  z
+    .object({
+      type: z.literal(type),
+      freq: zNum.describe("Hz"),
+      gain: zNum.describe("dB"),
+      q: zNum.optional().describe("default 0.707 (peak: width, higher = narrower)."),
+    })
+    .strict();
+
+export const zFx = z.discriminatedUnion(
+  "type",
+  [
+    zFilterFx("lowpass"),
+    zFilterFx("highpass"),
+    zFilterFx("bandpass"),
+    zFilterFx("notch"),
+    zEqFx("peak"),
+    zEqFx("lowshelf"),
+    zEqFx("highshelf"),
+    z
+      .object({ type: z.literal("drive"), amount: zParam.describe("0–1 soft saturation (0.2 warm, 0.6 dirty, 1 fuzz).") })
+      .strict(),
+    z
+      .object({
+        type: z.literal("crush"),
+        bits: zNum.optional().describe("1–16 (default 16: off)."),
+        rate: zNum.optional().describe("Sample-and-hold rate in Hz, e.g. 8000 for lo-fi (default: off)."),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("delay"),
+        time: zNum.describe("Seconds between echoes."),
+        feedback: zNum.optional().describe("0–0.95 (default 0.35)."),
+        mix: zNum.optional().describe("Wet level 0–1 (default 0.3)."),
+        tone: zNum.optional().describe("Lowpass on the echoes in Hz (default 6000)."),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("reverb"),
+        size: zNum.optional().describe("0–1 room size (default 0.5)."),
+        damp: zNum.optional().describe("0–1 high-frequency damping (default 0.5)."),
+        mix: zNum.optional().describe("Wet level 0–1 (default 0.2)."),
+        predelay: zNum.optional().describe("Seconds (default 0.01)."),
+      })
+      .strict(),
+  ],
+  { error: "Unknown fx type: use lowpass, highpass, bandpass, notch, peak, lowshelf, highshelf, drive, crush, delay or reverb." },
+);
+
+export const zLayer = z
+  .object({
+    name: z.string().min(1).max(40).optional().describe("Short name, e.g. body, click, tail."),
+    wave: z
+      .union([z.enum(WAVES), z.object({ pick: z.array(z.enum(WAVES)).min(1) }).strict()])
+      .describe(
+        "sine, triangle, saw, square, pulse (duty), noise (white), pink, brown, chipnoise (sample-and-hold noise, freq = new values per second), metal (tonal 1-bit noise at pitch freq).",
+      ),
+    freq: zParam.optional().describe('Hz or note ("C5"). Default 440 (chipnoise 8000). Ignored by noise/pink/brown.'),
+    duty: zParam.optional().describe("Pulse width 0.05–0.95 (pulse only, default 0.25)."),
+    start: zNum.optional().describe("Seconds from the sound start (default 0)."),
+    length: zNum.describe("Gate length in seconds: attack, hold and decay happen inside it, then release."),
+    env: z
+      .object({
+        attack: zNum.optional().describe("s, default 0.002"),
+        hold: zNum.optional().describe("s at full level after the attack, default 0"),
+        decay: zNum.optional().describe("s to fall to sustain, default 0"),
+        sustain: zNum.optional().describe("0–1, default 1"),
+        release: zNum.optional().describe("s after the gate, default 0.03"),
+        curve: z.enum(["exp", "lin"]).optional().describe('Decay/release shape, default "exp" (natural).'),
+      })
+      .strict()
+      .optional(),
+    gain: zParam.optional().describe("dB (default 0); points shape the level over time."),
+    pitch: zNum.optional().describe("Transpose in semitones (default 0)."),
+    vibrato: z
+      .object({
+        rate: zParam.describe("Hz"),
+        depth: zParam.describe("Semitones"),
+        delay: zNum.optional().describe("Seconds before the vibrato fades in."),
+      })
+      .strict()
+      .optional(),
+    tremolo: z
+      .object({ rate: zParam.describe("Hz"), depth: zParam.describe("0–1") })
+      .strict()
+      .optional(),
+    arp: z
+      .object({
+        steps: z.array(zNum).min(1).max(32).describe("Semitone offsets, e.g. [0, 4, 7, 12]."),
+        rate: zNum.describe("Steps per second."),
+        loop: z.boolean().optional().describe("Repeat the steps (default true); false holds the last one."),
+      })
+      .strict()
+      .optional(),
+    fm: z
+      .object({
+        ratio: zParam.describe("Modulator frequency / carrier frequency (1, 2, 3.5, 7.1 …)."),
+        index: zParam.describe("Modulation depth, 0–10+ (0 = none; 1–3 bell/metal, 5+ harsh)."),
+      })
+      .strict()
+      .optional(),
+    unison: z
+      .object({
+        voices: z.number().int().min(1).max(8),
+        detune: zNum.describe("Total spread in cents, e.g. 15."),
+      })
+      .strict()
+      .optional(),
+    fx: z.array(zFx).max(8).optional().describe("Effects on this layer, in order (filters, drive, crush, delay, reverb)."),
+    repeat: z
+      .object({
+        times: z.number().int().min(2).max(32).describe("Total plays including the first."),
+        interval: zNum.describe("Seconds between plays."),
+        gain: zNum.optional().describe("dB change per repeat, e.g. -4."),
+        pitch: zNum.optional().describe("Semitones per repeat, e.g. 2 (rising) or -1."),
+      })
+      .strict()
+      .optional(),
+    mute: z.boolean().optional(),
+  })
+  .strict();
+
+export const zMaster = z
+  .object({
+    gain: zNum.optional().describe("dB relative to the level target (default 0)."),
+    pitch: zNum.optional().describe("Semitones for all layers (handy with rand for variations)."),
+    fx: z.array(zFx).max(8).optional().describe("Effects on the mix, in order."),
+    level: z
+      .object({
+        mode: z
+          .enum(["loudness", "peak", "off"])
+          .optional()
+          .describe('"loudness" (default): scale to the target LUFS; "peak": scale so the peak hits the ceiling; "off".'),
+        target: zNum.optional().describe("LUFS target (default per category, e.g. pickup -16, ui -20, explosion -12)."),
+        ceiling: zNum.optional().describe("Max peak in dBFS (default -1)."),
+        limit: z
+          .boolean()
+          .optional()
+          .describe("Use a peak limiter to reach the target when peaks would pass the ceiling (default false: lower the gain)."),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
+const specShape = {
+  category: z.enum(CATEGORIES).optional().describe("Sets the default loudness target and audit expectations."),
+  notes: z.string().max(4000).optional().describe("Intent: what the sound is for, mood, references."),
+  variations: z
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_VARIATIONS)
+    .optional()
+    .describe("How many variations to roll from rand/pick values (default 1)."),
+  seed: z.number().int().optional().describe("Random seed (default 1). Change it to reroll every variation."),
+  layers: z.array(zLayer).min(1).max(MAX_LAYERS),
+  master: zMaster.optional(),
+};
+
+export const zSfxSpec = z.object(specShape).strict();
+export type SfxSpec = z.infer<typeof zSfxSpec>;
+export type LayerSpec = z.infer<typeof zLayer>;
+export type FxSpec = z.infer<typeof zFx>;
+
+const zSfxFile = z
+  .object({
+    tonequill: z.literal(FORMAT_VERSION),
+    kind: z.literal("sfx"),
+    ...specShape,
+    created: z.string().optional(),
+    updated: z.string().optional(),
+  })
+  .strict();
+
+export interface SfxDoc {
+  spec: SfxSpec;
+  created: string;
+  updated: string;
+}
+
+export function formatZodError(e: z.ZodError, prefix = ""): string {
+  const lines = e.issues.slice(0, 8).map((i) => {
+    const p = [prefix, ...i.path.map(String)].filter(Boolean).join(".");
+    return `${p || "(root)"}: ${i.message}`;
+  });
+  if (e.issues.length > 8) lines.push(`… and ${e.issues.length - 8} more`);
+  return lines.join("\n");
+}
+
+/** Validates a spec (the part Claude writes). Throws with readable, path-based messages. */
+export function parseSpec(input: unknown): SfxSpec {
+  const r = zSfxSpec.safeParse(input);
+  if (!r.success) throw new Error(`Invalid sfx spec:\n${formatZodError(r.error)}`);
+  const spec = r.data;
+  const names = new Set<string>();
+  spec.layers.forEach((l, i) => {
+    const n = l.name ?? `layer${i + 1}`;
+    if (names.has(n.toLowerCase())) throw new Error(`Invalid sfx spec:\nlayers.${i}.name: duplicate layer name "${n}".`);
+    names.add(n.toLowerCase());
+  });
+  // Roll every variation once so value errors (bad notes, out-of-range numbers) surface now, not at render time.
+  const count = spec.variations ?? 1;
+  for (let v = 1; v <= count; v++) resolveSfx(spec, v);
+  return spec;
+}
+
+export function newDoc(spec: SfxSpec): SfxDoc {
+  const now = new Date().toISOString();
+  return { spec: parseSpec(spec), created: now, updated: now };
+}
+
+export function docFromJSON(json: unknown): SfxDoc {
+  const r = zSfxFile.safeParse(json);
+  if (!r.success) throw new Error(formatZodError(r.error));
+  const { tonequill: _v, kind: _k, created, updated, ...spec } = r.data;
+  const now = new Date().toISOString();
+  return { spec: parseSpec(spec), created: created ?? now, updated: updated ?? now };
+}
+
+export function docToJSON(doc: SfxDoc): Record<string, unknown> {
+  const s = doc.spec;
+  const out: Record<string, unknown> = { tonequill: FORMAT_VERSION, kind: "sfx" };
+  if (s.category) out.category = s.category;
+  if (s.notes) out.notes = s.notes;
+  if (s.variations !== undefined) out.variations = s.variations;
+  if (s.seed !== undefined) out.seed = s.seed;
+  out.layers = s.layers;
+  if (s.master && Object.keys(s.master).length) out.master = s.master;
+  out.created = doc.created;
+  out.updated = doc.updated;
+  return out;
+}
+
+/** JSON where short arrays and small objects stay on one line, so files stay readable and diffs small. */
+export function stringifySpec(value: unknown, indent = ""): string {
+  const one = compactJSON(value);
+  const isContainer = typeof value === "object" && value !== null;
+  if (!isContainer || (indent && one.length + indent.length <= 100)) return one;
+  const inner = indent + "  ";
+  if (Array.isArray(value)) {
+    if (!value.length) return "[]";
+    return "[\n" + value.map((v) => inner + stringifySpec(v, inner)).join(",\n") + "\n" + indent + "]";
+  }
+  const entries = Object.entries(value).filter(([, v]) => v !== undefined);
+  if (!entries.length) return "{}";
+  return "{\n" + entries.map(([k, v]) => `${inner}${JSON.stringify(k)}: ${stringifySpec(v, inner)}`).join(",\n") + "\n" + indent + "}";
+}
+
+function compactJSON(v: unknown): string {
+  if (Array.isArray(v)) return "[" + v.map(compactJSON).join(", ") + "]";
+  if (typeof v === "object" && v !== null) {
+    const e = Object.entries(v).filter(([, x]) => x !== undefined);
+    return "{" + e.map(([k, x]) => `${JSON.stringify(k)}: ${compactJSON(x)}`).join(", ") + "}";
+  }
+  return JSON.stringify(v);
+}
+
+// ---------- rolling random values ----------
+
+function hashString(s: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+export function mixSeed(...parts: (number | string)[]): number {
+  let h = 0x9e3779b9;
+  for (const p of parts) {
+    const v = typeof p === "number" ? p | 0 : hashString(p);
+    h = Math.imul(h ^ v, 0x85ebca6b);
+    h ^= h >>> 13;
+    h = Math.imul(h, 0xc2b2ae35);
+    h ^= h >>> 16;
+  }
+  return h >>> 0;
+}
+
+/** mulberry32: small, fast, deterministic. Returns floats in [0, 1). */
+export function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function isRand(v: unknown): v is { rand: [number, number] } {
+  return typeof v === "object" && v !== null && !Array.isArray(v) && Object.keys(v).length === 1 && "rand" in v;
+}
+function isPick(v: unknown): v is { pick: unknown[] } {
+  return typeof v === "object" && v !== null && !Array.isArray(v) && Object.keys(v).length === 1 && "pick" in v;
+}
+
+/** Replaces every {rand} and {pick} with a value for this variation. */
+export function roll(value: unknown, seed: number, variation: number, path = ""): unknown {
+  if (isRand(value)) {
+    const [a, b] = value.rand;
+    const r = rng(mixSeed(seed, variation, path))();
+    return a + (b - a) * r;
+  }
+  if (isPick(value)) {
+    const r = rng(mixSeed(seed, variation, path))();
+    return value.pick[Math.min(value.pick.length - 1, Math.floor(r * value.pick.length))];
+  }
+  if (Array.isArray(value)) return value.map((v, i) => roll(v, seed, variation, `${path}.${i}`));
+  if (typeof value === "object" && value !== null) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) out[k] = roll(v, seed, variation, path ? `${path}.${k}` : k);
+    return out;
+  }
+  return value;
+}
+
+// ---------- resolved form ----------
+
+export interface Point {
+  t: number;
+  v: number;
+  c?: Curve;
+}
+/** A constant or breakpoints. */
+export type Param = number | Point[];
+
+export interface Env {
+  attack: number;
+  hold: number;
+  decay: number;
+  sustain: number;
+  release: number;
+  curve: "exp" | "lin";
+}
+
+export type Fx =
+  | { type: "lowpass" | "highpass" | "bandpass" | "notch"; cutoff: Param; q: Param; slope: 12 | 24 }
+  | { type: "peak" | "lowshelf" | "highshelf"; freq: number; gain: number; q: number }
+  | { type: "drive"; amount: Param }
+  | { type: "crush"; bits: number; rate: number }
+  | { type: "delay"; time: number; feedback: number; mix: number; tone: number }
+  | { type: "reverb"; size: number; damp: number; mix: number; predelay: number };
+
+export interface Layer {
+  index: number;
+  name: string;
+  wave: Wave;
+  freq: Param;
+  duty: Param;
+  start: number;
+  length: number;
+  env: Env;
+  gain: Param;
+  pitch: number;
+  vibrato?: { rate: Param; depth: Param; delay: number };
+  tremolo?: { rate: Param; depth: Param };
+  arp?: { steps: number[]; rate: number; loop: boolean };
+  fm?: { ratio: Param; index: Param };
+  unison?: { voices: number; detune: number };
+  fx: Fx[];
+  repeat?: { times: number; interval: number; gain: number; pitch: number };
+  mute: boolean;
+}
+
+export interface Level {
+  mode: "loudness" | "peak" | "off";
+  target: number;
+  ceiling: number;
+  limit: boolean;
+}
+
+export interface Sfx {
+  category: Category;
+  variation: number;
+  variations: number;
+  seed: number;
+  layers: Layer[];
+  master: { gain: number; pitch: number; fx: Fx[]; level: Level };
+}
+
+class Resolver {
+  readonly path: string[] = [];
+
+  fail(msg: string, ...sub: (string | number)[]): never {
+    throw new Error(`${[...this.path, ...sub.map(String)].join(".")}: ${msg}`);
+  }
+
+  num(v: unknown, key: string | number, range?: [number, number], fallback?: number): number {
+    if (v === undefined) {
+      if (fallback === undefined) this.fail("required", key);
+      return fallback;
+    }
+    if (typeof v === "string") this.fail(`expected a number, got "${v}"${isNote(v) ? " (note names are only allowed in freq)" : ""}`, key);
+    if (typeof v !== "number" || !Number.isFinite(v)) this.fail("expected a number", key);
+    if (range && (v < range[0] || v > range[1])) this.fail(`${round(v)} is outside ${range[0]}…${range[1]}`, key);
+    return v;
+  }
+
+  value(v: unknown, key: string | number, kind: "freq" | "plain", range: [number, number]): number {
+    if (typeof v === "string") {
+      if (kind !== "freq") this.fail(`expected a number, got "${v}"${isNote(v) ? " (note names are only allowed in freq)" : ""}`, key);
+      if (!isNote(v)) this.fail(`"${v}" is not a note name (examples: "C4", "F#5", "Bb3")`, key);
+      return noteToFreq(v);
+    }
+    return this.num(v, key, range);
+  }
+
+  param(v: unknown, key: string, kind: "freq" | "plain", range: [number, number], fallback: number): Param {
+    if (v === undefined) return fallback;
+    if (!Array.isArray(v)) return this.value(v, key, kind, range);
+    this.path.push(key);
+    let last = -Infinity;
+    const pts = v.map((p, i): Point => {
+      const arr = p as unknown[];
+      const t = this.num(arr[0], `${i}.0`, [0, MAX_SECONDS]);
+      if (t < last) this.fail("points must be in time order", i);
+      last = t;
+      const val = this.value(arr[1], `${i}.1`, kind, range);
+      return arr[2] ? { t, v: val, c: arr[2] as Curve } : { t, v: val };
+    });
+    this.path.pop();
+    return pts;
+  }
+
+  fx(list: unknown[] | undefined, key: string): Fx[] {
+    if (!list) return [];
+    this.path.push(key);
+    const out = list.map((raw, i): Fx => {
+      const f = raw as Record<string, unknown>;
+      this.path.push(String(i));
+      try {
+        switch (f.type) {
+          case "lowpass":
+          case "highpass":
+          case "bandpass":
+          case "notch":
+            return {
+              type: f.type,
+              cutoff: this.param(f.cutoff, "cutoff", "freq", [10, 24000], 1000),
+              q: this.param(f.q, "q", "plain", [0.1, 40], Math.SQRT1_2),
+              slope: (f.slope as 12 | 24 | undefined) ?? 12,
+            };
+          case "peak":
+          case "lowshelf":
+          case "highshelf":
+            return {
+              type: f.type,
+              freq: this.value(f.freq, "freq", "freq", [10, 24000]),
+              gain: this.num(f.gain, "gain", [-36, 36]),
+              q: this.num(f.q, "q", [0.1, 40], Math.SQRT1_2),
+            };
+          case "drive":
+            return { type: "drive", amount: this.param(f.amount, "amount", "plain", [0, 1], 0.3) };
+          case "crush":
+            return {
+              type: "crush",
+              bits: this.num(f.bits, "bits", [1, 16], 16),
+              rate: this.num(f.rate, "rate", [100, 192000], 0),
+            };
+          case "delay":
+            return {
+              type: "delay",
+              time: this.num(f.time, "time", [0.001, 2]),
+              feedback: this.num(f.feedback, "feedback", [0, 0.95], 0.35),
+              mix: this.num(f.mix, "mix", [0, 1], 0.3),
+              tone: this.num(f.tone, "tone", [200, 22000], 6000),
+            };
+          case "reverb":
+            return {
+              type: "reverb",
+              size: this.num(f.size, "size", [0, 1], 0.5),
+              damp: this.num(f.damp, "damp", [0, 1], 0.5),
+              mix: this.num(f.mix, "mix", [0, 1], 0.2),
+              predelay: this.num(f.predelay, "predelay", [0, 0.5], 0.01),
+            };
+          default:
+            return this.fail(`unknown fx type "${String(f.type)}"`, "type");
+        }
+      } finally {
+        this.path.pop();
+      }
+    });
+    this.path.pop();
+    return out;
+  }
+
+  layer(raw: Record<string, unknown>, index: number): Layer {
+    this.path.push("layers", String(index));
+    const wave = raw.wave as Wave;
+    if (!WAVES.includes(wave)) this.fail(`unknown wave "${String(wave)}"`, "wave");
+    const env = (raw.env ?? {}) as Record<string, unknown>;
+    this.path.push("env");
+    const e: Env = {
+      attack: this.num(env.attack, "attack", [0, 10], 0.002),
+      hold: this.num(env.hold, "hold", [0, 10], 0),
+      decay: this.num(env.decay, "decay", [0, 10], 0),
+      sustain: this.num(env.sustain, "sustain", [0, 1], 1),
+      release: this.num(env.release, "release", [0, 10], 0.03),
+      curve: (env.curve as "exp" | "lin" | undefined) ?? "exp",
+    };
+    this.path.pop();
+    const vib = raw.vibrato as Record<string, unknown> | undefined;
+    const trem = raw.tremolo as Record<string, unknown> | undefined;
+    const arp = raw.arp as Record<string, unknown> | undefined;
+    const fm = raw.fm as Record<string, unknown> | undefined;
+    const uni = raw.unison as Record<string, unknown> | undefined;
+    const rep = raw.repeat as Record<string, unknown> | undefined;
+    const sub = (k: string, fn: () => unknown) => {
+      this.path.push(k);
+      try {
+        return fn();
+      } finally {
+        this.path.pop();
+      }
+    };
+    const layer: Layer = {
+      index,
+      name: (raw.name as string | undefined) ?? `layer${index + 1}`,
+      wave,
+      freq: this.param(raw.freq, "freq", "freq", [1, 24000], wave === "chipnoise" ? 8000 : 440),
+      duty: this.param(raw.duty, "duty", "plain", [0.01, 0.99], 0.25),
+      start: this.num(raw.start, "start", [0, MAX_SECONDS], 0),
+      length: this.num(raw.length, "length", [0.001, MAX_SECONDS]),
+      env: e,
+      gain: this.param(raw.gain, "gain", "plain", [-96, 24], 0),
+      pitch: this.num(raw.pitch, "pitch", [-48, 48], 0),
+      fx: this.fx(raw.fx as unknown[] | undefined, "fx"),
+      mute: raw.mute === true,
+    };
+    if (vib)
+      layer.vibrato = sub("vibrato", () => ({
+        rate: this.param(vib.rate, "rate", "plain", [0, 100], 6),
+        depth: this.param(vib.depth, "depth", "plain", [0, 24], 0.3),
+        delay: this.num(vib.delay, "delay", [0, MAX_SECONDS], 0),
+      })) as Layer["vibrato"];
+    if (trem)
+      layer.tremolo = sub("tremolo", () => ({
+        rate: this.param(trem.rate, "rate", "plain", [0, 200], 8),
+        depth: this.param(trem.depth, "depth", "plain", [0, 1], 0.5),
+      })) as Layer["tremolo"];
+    if (arp)
+      layer.arp = sub("arp", () => ({
+        steps: (arp.steps as unknown[]).map((s, i) => this.num(s, `steps.${i}`, [-48, 48])),
+        rate: this.num(arp.rate, "rate", [0.1, 200]),
+        loop: arp.loop !== false,
+      })) as Layer["arp"];
+    if (fm)
+      layer.fm = sub("fm", () => ({
+        ratio: this.param(fm.ratio, "ratio", "plain", [0, 32], 2),
+        index: this.param(fm.index, "index", "plain", [0, 50], 1),
+      })) as Layer["fm"];
+    if (uni)
+      layer.unison = sub("unison", () => ({
+        voices: this.num(uni.voices, "voices", [1, 8]),
+        detune: this.num(uni.detune, "detune", [0, 200]),
+      })) as Layer["unison"];
+    if (rep)
+      layer.repeat = sub("repeat", () => ({
+        times: this.num(rep.times, "times", [2, 32]),
+        interval: this.num(rep.interval, "interval", [0.005, MAX_SECONDS]),
+        gain: this.num(rep.gain, "gain", [-48, 12], 0),
+        pitch: this.num(rep.pitch, "pitch", [-24, 24], 0),
+      })) as Layer["repeat"];
+    this.path.length = 0;
+    return layer;
+  }
+}
+
+function round(n: number): number {
+  return Math.round(n * 1000) / 1000;
+}
+
+/** Rolls one variation (1-based) and applies defaults. */
+export function resolveSfx(spec: SfxSpec, variation = 1): Sfx {
+  const count = spec.variations ?? 1;
+  const v = Math.max(1, Math.min(count, Math.floor(variation)));
+  const seed = spec.seed ?? 1;
+  const rolled = roll({ layers: spec.layers, master: spec.master ?? {} }, seed, v) as {
+    layers: Record<string, unknown>[];
+    master: Record<string, unknown>;
+  };
+  const r = new Resolver();
+  const category = spec.category ?? "other";
+  const layers = rolled.layers.map((l, i) => r.layer(l, i));
+  r.path.push("master");
+  const m = rolled.master;
+  const lv = (m.level ?? {}) as Record<string, unknown>;
+  const master = {
+    gain: r.num(m.gain, "gain", [-48, 24], 0),
+    pitch: r.num(m.pitch, "pitch", [-48, 48], 0),
+    fx: r.fx(m.fx as unknown[] | undefined, "fx"),
+    level: {
+      mode: (lv.mode as Level["mode"] | undefined) ?? "loudness",
+      target: r.num(lv.target, "level.target", [-60, 0], LOUDNESS_TARGET[category]),
+      ceiling: r.num(lv.ceiling, "level.ceiling", [-40, 0], -1),
+      limit: lv.limit === true,
+    },
+  };
+  return { category, variation: v, variations: count, seed, layers, master };
+}
+
+/** Finds a layer by name (case-insensitive) or index. */
+export function findLayer(spec: SfxSpec, ref: string | number): number {
+  if (typeof ref === "number" || /^\d+$/.test(ref)) {
+    const i = Number(ref);
+    if (i < 0 || i >= spec.layers.length) throw new Error(`No layer ${i} (there are ${spec.layers.length}).`);
+    return i;
+  }
+  const i = spec.layers.findIndex((l, k) => (l.name ?? `layer${k + 1}`).toLowerCase() === ref.toLowerCase());
+  if (i < 0) throw new Error(`No layer "${ref}". Layers: ${layerNames(spec).join(", ")}.`);
+  return i;
+}
+
+export function layerNames(spec: SfxSpec): string[] {
+  return spec.layers.map((l, i) => l.name ?? `layer${i + 1}`);
+}
