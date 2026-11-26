@@ -137,7 +137,7 @@ const zLayerOp = z.discriminatedUnion("action", [
 // ---------- server ----------
 
 const INSTRUCTIONS = `Tonequill is a local sound-effects studio for games. You design sounds as synth layers + effects in *.sfx.json files; the user listens in a live browser player (open_player, play) and exports WAVs or Godot resources.
-Before your first sound in a session, read guide (topic "workflow", then "format"); read "synthesis", "recipes", "levels", "variations" or "godot" when relevant.
+Before your first sound in a session, read guide (topic "workflow", then "format"); read "synthesis", "recipes", "levels", "variations" or "godot" when relevant, and "retro" (sfxr-style 8-bit), "percussion" (drums, metal, bells, FM) or "everyday" (phone tones, sirens, bubbles, doors, motors, hum) for ready-to-use specs.
 You cannot hear: every create/edit returns measurements (length, loudness, envelope, pitch path, band balance, warnings). Check them against your intent and use render_preview (waveform, level, spectrogram, per-layer lanes, variations) before calling a sound done; run audit at the end, then play it for the user and ask for feedback.
 Sounds are files <workspace>/<name>.sfx.json (workspace: ${ws.root}). Exports go to <workspace>/exports unless outDir is given.`;
 

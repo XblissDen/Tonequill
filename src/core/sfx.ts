@@ -166,7 +166,11 @@ export const zLayer = z
     freq: zParam.optional().describe('Hz or note ("C5"). Default 440 (chipnoise 8000). Ignored by noise/pink/brown.'),
     duty: zParam.optional().describe("Pulse width 0.05–0.95 (pulse only, default 0.25)."),
     start: zNum.optional().describe("Seconds from the sound start (default 0)."),
-    length: zNum.describe("Gate length in seconds: attack, hold and decay happen inside it, then release."),
+    length: zNum
+      .optional()
+      .describe(
+        "Gate length in seconds: attack, hold and decay happen inside it, then release. Leave it out for percussive layers (sustain 0): it becomes attack + hold + decay. A shorter gate cuts the decay.",
+      ),
     env: z
       .object({
         attack: zNum.optional().describe("s, default 0.002"),
@@ -355,7 +359,7 @@ export function stringifySpec(value: unknown, indent = ""): string {
   return "{\n" + entries.map(([k, v]) => `${inner}${JSON.stringify(k)}: ${stringifySpec(v, inner)}`).join(",\n") + "\n" + indent + "}";
 }
 
-function compactJSON(v: unknown): string {
+export function compactJSON(v: unknown): string {
   if (Array.isArray(v)) return "[" + v.map(compactJSON).join(", ") + "]";
   if (typeof v === "object" && v !== null) {
     const e = Object.entries(v).filter(([, x]) => x !== undefined);
@@ -632,7 +636,12 @@ class Resolver {
       freq: this.param(raw.freq, "freq", "freq", [1, 24000], wave === "chipnoise" ? 8000 : 440),
       duty: this.param(raw.duty, "duty", "plain", [0.01, 0.99], 0.25),
       start: this.num(raw.start, "start", [0, MAX_SECONDS], 0),
-      length: this.num(raw.length, "length", [0.001, MAX_SECONDS]),
+      length:
+        raw.length === undefined && e.sustain === 0
+          ? Math.max(0.001, e.attack + e.hold + e.decay)
+          : raw.length === undefined
+            ? this.fail("required when env.sustain > 0 (the level holds until the gate ends); percussive layers (sustain 0) may leave it out", "length")
+            : this.num(raw.length, "length", [0.001, MAX_SECONDS]),
       env: e,
       gain: this.param(raw.gain, "gain", "plain", [-96, 24], 0),
       pitch: this.num(raw.pitch, "pitch", [-48, 48], 0),

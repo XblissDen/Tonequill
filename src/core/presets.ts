@@ -104,7 +104,6 @@ export const PRESETS: Record<string, SfxSpec> = {
       {
         name: "rumble",
         wave: "brown",
-        length: 0.25,
         env: { attack: 0.003, hold: 0.05, decay: 1.1, sustain: 0, release: 0.2 },
         fx: [
           { type: "lowpass", cutoff: [[0, { rand: [2200, 3200] }], [1.2, 140]] },
@@ -124,8 +123,7 @@ export const PRESETS: Record<string, SfxSpec> = {
       {
         name: "smack",
         wave: "noise",
-        length: 0.05,
-        env: { attack: 0, decay: 0.08, sustain: 0, release: 0.02 },
+        env: { attack: 0, decay: 0.07, sustain: 0, release: 0.02 },
         fx: [{ type: "bandpass", cutoff: { rand: [700, 1300] }, q: 1.2 }],
       },
       {
@@ -247,8 +245,7 @@ export const PRESETS: Record<string, SfxSpec> = {
       {
         name: "crunch",
         wave: "noise",
-        length: { rand: [0.035, 0.06] },
-        env: { attack: 0.003, decay: 0.06, sustain: 0, release: 0.02 },
+        env: { attack: 0.003, decay: { rand: [0.035, 0.06] }, sustain: 0, release: 0.02 },
         fx: [{ type: "bandpass", cutoff: { rand: [1200, 2200] }, q: 0.9 }],
         gain: { rand: [-2, 0] },
       },
@@ -273,8 +270,7 @@ export const PRESETS: Record<string, SfxSpec> = {
       {
         name: "heel",
         wave: "noise",
-        length: 0.008,
-        env: { attack: 0.002, decay: 0.035, sustain: 0, release: 0.01 },
+        env: { attack: 0.002, decay: 0.022, sustain: 0, release: 0.01 },
         gain: 3,
         fx: [
           { type: "lowpass", cutoff: { rand: [1800, 2600] } },
@@ -284,8 +280,7 @@ export const PRESETS: Record<string, SfxSpec> = {
       {
         name: "floor",
         wave: "noise",
-        length: 0.02,
-        env: { attack: 0.002, decay: 0.06, sustain: 0, release: 0.015 },
+        env: { attack: 0.002, decay: 0.05, sustain: 0, release: 0.015 },
         gain: 4,
         fx: [{ type: "bandpass", cutoff: { rand: [280, 450] }, q: { rand: [1.2, 1.8] } }],
       },
@@ -310,8 +305,7 @@ export const PRESETS: Record<string, SfxSpec> = {
         name: "toe",
         wave: "noise",
         start: { rand: [0.08, 0.13] },
-        length: 0.006,
-        env: { attack: 0.002, decay: 0.03, sustain: 0, release: 0.01 },
+        env: { attack: 0.002, decay: 0.018, sustain: 0, release: 0.01 },
         gain: { rand: [-10, -6] },
         fx: [
           { type: "lowpass", cutoff: { rand: [1200, 1800] } },

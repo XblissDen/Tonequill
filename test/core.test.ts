@@ -5,7 +5,9 @@ import { audit } from "../src/core/audit.ts";
 import { applyLayerOp, setPath } from "../src/core/edit.ts";
 import { buildExport } from "../src/core/export.ts";
 import { freqToNote, noteToFreq } from "../src/core/notes.ts";
+import { GUIDE } from "../src/core/guide.ts";
 import { PRESETS } from "../src/core/presets.ts";
+import { RECIPES } from "../src/core/recipes.ts";
 import { buildReport } from "../src/core/report.ts";
 import { docFromJSON, docToJSON, newDoc, parseSpec, resolveSfx, roll, stringifySpec, type SfxSpec } from "../src/core/sfx.ts";
 import { envelope, render, renderSpec } from "../src/core/synth.ts";
@@ -33,11 +35,11 @@ test("spec validation gives paths and catches typos", () => {
   );
 });
 
-test("every preset parses, renders and has no audit errors", () => {
+test("every preset parses, renders and has no audit errors or warnings", () => {
   for (const [name, spec] of Object.entries(PRESETS)) {
     const rep = buildReport(parseSpec(structuredClone(spec)));
     for (const r of rep.renders) assert.ok(r.samples.length > 100, `${name} renders`);
-    const errors = rep.findings.filter((f) => f.level === "error");
+    const errors = rep.findings.filter((f) => f.level !== "info");
     assert.deepEqual(errors, [], `${name}: ${errors.map((e) => e.text).join("; ")}`);
   }
 });
@@ -188,4 +190,38 @@ test("files round-trip through JSON with compact formatting", () => {
   assert.match(text, /"freq": \[\[0, \{"rand": \[130, 160\]\}\], \[0\.25, 55\]\]/);
   const back = docFromJSON(JSON.parse(text));
   assert.deepEqual(back.spec, doc.spec);
+});
+
+test("percussive layers may leave out length; held layers may not", () => {
+  const sfx = resolveSfx(parseSpec({ layers: [{ wave: "noise", env: { attack: 0.002, hold: 0.01, decay: 0.05, sustain: 0 } }] }), 1);
+  close(sfx.layers[0].length, 0.062, 1e-9);
+  assert.throws(() => parseSpec({ layers: [{ wave: "sine", env: { sustain: 0.5 } }] }), /layers\.0\.length: required when env\.sustain > 0/);
+  assert.throws(() => parseSpec({ layers: [{ wave: "sine" }] }), /length: required/);
+});
+
+test("audit warns when a short gate cuts a percussive decay", () => {
+  const cut = parseSpec({ layers: [{ name: "knock", wave: "noise", length: 0.01, env: { attack: 0, decay: 0.2, sustain: 0 } }] });
+  assert.match(buildReport(cut).findings.map((f) => f.text).join("\n"), /layer "knock": the gate/);
+  const ok = parseSpec({ layers: [{ name: "knock", wave: "noise", env: { attack: 0, decay: 0.2, sustain: 0 } }] });
+  assert.doesNotMatch(buildReport(ok).findings.map((f) => f.text).join("\n"), /the gate/);
+});
+
+test("every guide recipe is a valid sound without audit errors or warnings", () => {
+  for (const [name, spec] of Object.entries(RECIPES)) {
+    const rep = buildReport(parseSpec(structuredClone(spec)));
+    const bad = rep.findings.filter((f) => f.level !== "info");
+    assert.deepEqual(bad, [], `${name}: ${bad.map((f) => f.text).join("; ")}`);
+  }
+});
+
+test("every JSON spec printed in the guide parses", () => {
+  let count = 0;
+  for (const [topic, text] of Object.entries(GUIDE)) {
+    for (const line of text.split("\n")) {
+      if (!line.startsWith('  {"')) continue;
+      assert.doesNotThrow(() => parseSpec(JSON.parse(line)), `guide topic ${topic}: ${line.slice(0, 80)}`);
+      count++;
+    }
+  }
+  assert.equal(count, Object.keys(RECIPES).length);
 });

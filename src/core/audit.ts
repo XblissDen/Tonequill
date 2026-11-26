@@ -1,6 +1,6 @@
 /** Checks a rendered sound for problems a listener would notice (or a game would suffer from). */
 import { ms, type Analysis } from "./analysis.ts";
-import { TYPICAL_LENGTH, type SfxSpec } from "./sfx.ts";
+import { resolveSfx, TYPICAL_LENGTH, type SfxSpec } from "./sfx.ts";
 import type { Rendered } from "./synth.ts";
 
 export interface Finding {
@@ -151,6 +151,20 @@ export function audit({ spec, renders, analyses }: AuditInput): Finding[] {
     }
   });
   const out = merge(raws, count);
+
+  // A gate shorter than attack + hold + decay cuts a percussive layer's decay (judged on the first variation).
+  for (const l of resolveSfx(spec, 1).layers) {
+    const e = l.env;
+    if (l.mute || e.sustain > 0) continue;
+    const full = e.attack + e.hold + e.decay;
+    const cut = full - l.length;
+    if (cut > Math.max(0.015, 0.3 * e.decay)) {
+      out.push({
+        level: "warn",
+        text: `layer "${l.name}": the gate (length ${ms(l.length)}) ends before its decay does (${ms(full)}), so the release cuts it short. Leave out length on percussive layers (sustain 0), or shorten the decay.`,
+      });
+    }
+  }
 
   // Layer balance, judged on the first variation.
   const first = renders[0];

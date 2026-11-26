@@ -164,7 +164,16 @@ npm run smoke       # drives the real MCP server through an MCP client; writes p
 npm run docs        # renders the README images in docs/
 ```
 
-Roadmap ideas: seamless loops (engines, ambience) with loop points, OGG export, music in a tracker-style text format with chip instruments, adaptive music (intensity layers and transitions as Godot `AudioStreamInteractive`/`AudioStreamSynchronized`), sharing palettes of instruments across a sound set.
+Roadmap ideas: a random-impulse source and slow random modulation (fire, rain, gravel, wind), seamless loops (engines, ambience) with loop points, OGG export, music in a tracker-style text format with chip instruments, adaptive music (intensity layers and transitions as Godot `AudioStreamInteractive`/`AudioStreamSynchronized`), sharing palettes of instruments across a sound set.
+
+## Credits
+
+The guide's recipes stand on well-known work, retold in our own words with our own example specs:
+
+- [sfxr](http://www.drpetter.se/project_sfxr.html) by DrPetter (MIT) and its port [jsfxr](https://github.com/chr15m/jsfxr) (public domain): the seven classic 8-bit generators and the formulas for porting sfxr presets (guide topic `retro`).
+- Gordon Reid, [Synth Secrets](https://www.soundonsound.com/series/synth-secrets-sound-sound) (Sound On Sound): drums, cymbals, cowbells and bells (topic `percussion`).
+- John Chowning, "The Synthesis of Complex Audio Spectra by Means of Frequency Modulation" (JAES, 1973): FM bell, wood drum and brass (topic `percussion`).
+- Andy Farnell, *Designing Sound* (MIT Press, 2010): models of everyday and machine sounds (topic `everyday`) and the heel–roll–toe structure of footsteps.
 
 ## License
 
