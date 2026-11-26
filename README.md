@@ -19,7 +19,7 @@ Claude can't hear the sounds it makes, so Tonequill gives it three substitutes, 
 
 ## What it makes
 
-The built-in presets are starting points that Claude then shapes: coin, powerup, jump, laser, explosion, hit, hurt, footstep, whoosh, magic, alarm, and a UI set (click, confirm, cancel, error).
+The built-in presets are starting points that Claude then shapes: coin, powerup, jump, laser, explosion, hit, hurt, footsteps (dirt/grass and wooden floor), whoosh, magic, alarm, and a UI set (click, confirm, cancel, error).
 
 Sounds that repeat get **variations**. Put `{"rand": [min, max]}` or `{"pick": [...]}` on any value, set `"variations": 5`, and every variation rolls its own values. Rolls are stable, so editing one value does not reshuffle the rest.
 

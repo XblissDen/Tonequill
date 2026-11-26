@@ -13,7 +13,7 @@ Loop for every sound:
 4. render_preview with layers:true to see each layer's share; zoom with from/to on the attack. Fix what does not match.
 5. Repeated sounds (footsteps, hits, shots, jumps): variations 3–6 with rand ranges; render_preview variations:true to compare.
 6. audit, fix warnings. Then play (cues the user's player) and ask how it sounds.
-7. Translate feedback: "more punch" = faster attack, louder/shorter transient, a little drive; "softer" = slower attack, lowpass, less drive; "less harsh" = lowpass or peak cut at 2–5 kHz; "bigger/heavier" = lower body, longer tail, reverb; "more retro" = square/pulse/chipnoise, crush; "cheaper/thinner" = remove low layers, highpass.
+7. Translate feedback: "more punch" = faster attack, louder/shorter transient, a little drive; "softer" = slower attack, lowpass, less drive; "less harsh" = lowpass or peak cut at 2–5 kHz; "bigger/heavier" = lower body, longer tail, reverb; "more retro" = square/pulse/chipnoise, crush; "cheaper/thinner" = remove low layers, highpass; "sounds like knocking / a drum" = something rings: lower filter q (≤ 2), drop pitched layers, lowpass the transient.
 8. export: "wav" or "godot-randomizer" (WAV variations + an AudioStreamRandomizer .tres).
 
 Tool tips:
@@ -79,7 +79,7 @@ Shaping:
 - Explosion: crack (noise, 40 ms) + thump (sine 150 → 55 Hz, 0.3 s) + rumble (brown, lowpass sweeping 3 kHz → 150 Hz over 1 s, drive) + a little reverb. Retro: chipnoise with freq falling 6000 → 300.
 - Hit / punch: noise bandpassed 0.7–1.3 kHz, 60–90 ms decay + sine thump 170 → 70 Hz; drive 0.3. Sword hit: add metal or fm (ratio 1.41, index 4 decaying) ringing 0.2–0.4 s.
 - Hurt: square falling 700 → 250 Hz with fast vibrato (30 Hz, 1.5 st). Death: same, slower and longer, ending lower; or descending arp.
-- Footstep: noise bandpassed (grass 2–4 kHz, dirt 1–2 kHz, wood 500–900 Hz + resonant q 3, stone: sharp highpassed click + 200 Hz body), 30–70 ms, plus a soft sine tap ~100 Hz. Always 4–6 variations.
+- Footstep: a soft sole meets a surface, it does not knock on it. Layers: heel (noise lowpassed at 2–3 kHz, highpass 120, decay ~35 ms), surface (below), scuff (pink, bandpass 1.5–3 kHz q ≤ 1, ~15 dB under the heel, lasting until the toe), toe (a softer heel copy, start rand 80–130 ms), optional weight (sine 130 → 80 Hz, quiet). Surfaces: wood floor = noise bandpass 250–450 Hz q 1.2–1.8, ~60 ms decay (dull boom, no ring); stone/tile = harder heel (lowpass 4–6 kHz), short, little low end; grass = crunch, noise bandpass 2–4 kHz q ≤ 1, no boom; dirt/gravel = crunch 1–2 kHz + chipnoise 3000–6000 for grit; snow = soft crunch lowpassed at 3 kHz, attack ~10 ms. Pitfalls: resonances with q ≥ 3 or pitched layers above ~150 Hz turn steps into knocking or drums; a bright highpassed click reads as a hard object, not a shoe. Always 4–6 variations; judge with play "sequence" at a walking pace (450–550 ms). Presets: footstep (dirt/grass), footstep-wood.
 - Whoosh / swing: pink noise, bandpass sweeping 400 → 2500 → 600 Hz with smooth curves, attack ≈ half the length.
 - UI: short (20–150 ms), soft (triangle/sine), quieter than gameplay (category ui = -20 LUFS). Confirm = rising interval; cancel/back = falling; error = low square buzz twice; hover = very short high tick. Keep one family: same wave and register across the set.
 - Magic / sparkle: sine with fm (ratio 3.5), fast arp up [0,7,12,16,19,24], tremolo, delay + reverb.

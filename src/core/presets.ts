@@ -263,6 +263,65 @@ export const PRESETS: Record<string, SfxSpec> = {
     ],
   },
 
+  "footstep-wood": {
+    category: "footstep",
+    notes:
+      "Shoe on a wooden floor: dull heel through a soft sole, low-mid floor boom without ringing, sole scuff, a softer toe 80–130 ms later. Dry; room reverb belongs on the engine bus.",
+    variations: 5,
+    seed: 7,
+    layers: [
+      {
+        name: "heel",
+        wave: "noise",
+        length: 0.008,
+        env: { attack: 0.002, decay: 0.035, sustain: 0, release: 0.01 },
+        gain: 3,
+        fx: [
+          { type: "lowpass", cutoff: { rand: [1800, 2600] } },
+          { type: "highpass", cutoff: 120 },
+        ],
+      },
+      {
+        name: "floor",
+        wave: "noise",
+        length: 0.02,
+        env: { attack: 0.002, decay: 0.06, sustain: 0, release: 0.015 },
+        gain: 4,
+        fx: [{ type: "bandpass", cutoff: { rand: [280, 450] }, q: { rand: [1.2, 1.8] } }],
+      },
+      {
+        name: "thud",
+        wave: "sine",
+        freq: [[0, { rand: [120, 150] }], [0.04, 80]],
+        length: 0.04,
+        env: { attack: 0.002, decay: 0.05, sustain: 0, release: 0.015 },
+        gain: -11,
+      },
+      {
+        name: "scuff",
+        wave: "pink",
+        start: 0.004,
+        length: 0.085,
+        env: { attack: 0.015, decay: 0.09, sustain: 0, release: 0.025, curve: "lin" },
+        gain: { rand: [-13, -9] },
+        fx: [{ type: "bandpass", cutoff: { rand: [1500, 2800] }, q: 0.8 }],
+      },
+      {
+        name: "toe",
+        wave: "noise",
+        start: { rand: [0.08, 0.13] },
+        length: 0.006,
+        env: { attack: 0.002, decay: 0.03, sustain: 0, release: 0.01 },
+        gain: { rand: [-10, -6] },
+        fx: [
+          { type: "lowpass", cutoff: { rand: [1200, 1800] } },
+          { type: "highpass", cutoff: 150 },
+        ],
+      },
+    ],
+    master: { pitch: { rand: [-1, 1] }, fx: [{ type: "lowpass", cutoff: 6000 }] },
+  },
+
   whoosh: {
     category: "movement",
     notes: "Swing / dash: band-passed noise sweeping up and down with a swell.",
