@@ -41,10 +41,10 @@ export const SONG_PRESETS: Record<string, SongSpec> = {
     tempo: 92,
     key: "F major",
     instruments: {
-      keys: { preset: "fm-epiano", gain: -4 },
-      melody: { preset: "pluck", fx: [{ type: "delay", time: 0.49, feedback: 0.25, mix: 0.18 }] },
+      keys: { preset: "fm-epiano", gain: -4, pan: -0.25 },
+      melody: { preset: "pluck", pan: 0.15, fx: [{ type: "delay", time: 0.49, feedback: 0.25, mix: 0.18, pingpong: true }] },
       bass: { preset: "sub-bass", gain: -2 },
-      perc: { preset: "synth-kit", gain: 2 },
+      perc: { preset: "synth-kit", gain: 2, pan: 0.3 },
     },
     patterns: {
       A: {
@@ -88,8 +88,8 @@ export const SONG_PRESETS: Record<string, SongSpec> = {
     tempo: 84,
     key: "A harmonic-minor",
     instruments: {
-      pad: { preset: "soft-pad" },
-      bell: { preset: "fm-bell", fx: [{ type: "reverb", size: 0.8, damp: 0.4, mix: 0.35 }] },
+      pad: { preset: "soft-pad", pan: -0.2 },
+      bell: { preset: "fm-bell", pan: 0.3, fx: [{ type: "reverb", size: 0.8, damp: 0.4, mix: 0.35 }] },
       bass: { preset: "sub-bass", gain: -3 },
       drums: { preset: "synth-kit", gain: -1 },
     },
@@ -117,7 +117,7 @@ export const SONG_PRESETS: Record<string, SongSpec> = {
     loop: false,
     instruments: {
       lead: { preset: "chip-lead" },
-      harmony: { preset: "chip-square", gain: -6 },
+      harmony: { preset: "chip-square", gain: -6, pan: -0.35 },
       bass: { preset: "chip-bass" },
       drums: { preset: "chip-kit" },
     },

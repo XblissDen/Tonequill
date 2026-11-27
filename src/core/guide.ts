@@ -233,7 +233,7 @@ Format:
 - A bar has beats × steps tokens: 16 by default (sixteenth notes; 4 steps = 1 beat). Write each line as an array with one string per bar (or bars split by "|"). Miscounted bars are rejected with the bar number; every line in a pattern needs the same number of bars.
 - Melodic tokens: a note "C4" (middle C; "F#5", "Bb3"), a chord "C4+E4+G4", "-" holds the previous note (C4 - - - = one beat), "." rest. Drums: kit keys (k kick, s snare, h closed hat, o open hat, c crash), "k+h" together, "." rest. Suffix "!" accent (+4 dB), "?" soft (-8 dB, ghost notes, gentle hats).
 - An instrument missing from a pattern is silent there. A "-" at the start of a pattern continues the note from the previous one.
-- instruments: {"preset": …}, or {"layers": [sfx layers designed at C4]}, or {"drums": {"k": {"recipe": "kick"}, "h": {"recipe": "hihat-closed", "gain": -10}, …}}, plus transpose (semitones), gain (dB), fx (channel effects: delay, reverb, lowpass…), poly (notes ring over each other).
+- instruments: {"preset": …}, or {"layers": [sfx layers designed at C4]}, or {"drums": {"k": {"recipe": "kick"}, "h": {"recipe": "hihat-closed", "gain": -10}, …}}, plus transpose (semitones), gain (dB), pan (-1…1), fx (channel effects: delay, reverb, lowpass…), poly (notes ring over each other).
 - key: notes outside it are flagged (with bar and step); "C chromatic" turns the check off. master: fx on everything, level target (default -18 LUFS over 3 s), pitch (transposes all melodic parts).
 - loop: the sequence index where the loop restarts: 0 (default) loops everything, 1 after a one-pattern intro, false for jingles. Ringing past the end is folded into the loop start, as a real repeat would.
 - edit_song set paths: "patterns.A.lead.2" replaces bar 3 of that line, "patterns.B" adds a pattern, "sequence", "tempo", "instruments.bass.transpose".
@@ -261,6 +261,12 @@ Chiptune craft (3–4 parts like the NES):
 - Drums: kick on steps 1 and 9, snare on 5 and 13, hats on every other step; a fill (snare rolls, "s s s!") at the end of a phrase.
 
 Loops for games: 16–32 bars (30–90 s) so the repeat is not tiresome; no final cadence or fade at the end; keep tails short. The audit flags a click at the loop point and very short loops.
+
+Stereo (songs are stereo by default; sound effects stay mono for the engine to place):
+- pan per instrument, -1 left … 1 right. Keep the anchors in the center: kick, snare, bass, lead melody. Move the supporting parts a little apart: chords or pads -0.2…-0.4, an arpeggio or counter-melody +0.2…+0.4, hats and shakers +0.2…+0.3. Avoid hard ±1 for anything important: it tires headphones and vanishes on one-sided speakers.
+- Width comes cheaply from effects: reverb is stereo (width 0…1, default 1), and a delay with pingpong: true bounces its echoes left and right.
+- The summary reports the pans and the stereo width (side/mid energy: ~0.1–0.4 natural, near 0 = mono).
+- "stereo": false renders mono, e.g. for an authentic NES-style track.
 
 Reading the results: the summary gives "Harmony by bar" (chord names and roman numerals in the key; "G7 → C" when the chord changes mid-bar), "Parts" (range and notes per beat), notes outside the key with their bar and step, and the level. render_preview: the piano roll (one color per instrument, drum hits per kit key, soft hits grey, darker rows outside the key, sections and the loop start on top) and the mix waveform; fromBar/toBar zoom in.
 

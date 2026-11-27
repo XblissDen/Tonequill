@@ -424,3 +424,60 @@ test("workspace keeps songs and sounds apart", async () => {
   assert.equal((await ws.loadSong("music/theme")).spec.tempo, 120);
   await rm(dir, { recursive: true, force: true });
 });
+
+// ---------- stereo ----------
+
+const oneVoice = (over: Record<string, unknown> = {}, inst: Record<string, unknown> = {}) => ({
+  tempo: 120,
+  instruments: { lead: { preset: "chip-square", ...inst } },
+  patterns: { A: { lead: ["C5 - - - . . . . . . . . . . . ."] } },
+  sequence: ["A"],
+  loop: false,
+  ...over,
+});
+const energy = (x: Float32Array, a = 0, b = x.length) => {
+  let s = 0;
+  for (let i = a; i < b; i++) s += x[i] * x[i];
+  return s;
+};
+
+test("stereo: pan places a part, center is identical on both sides, mono renders one channel", () => {
+  const left = renderSongSpec(parseSongSpec(oneVoice({}, { pan: -1 })));
+  assert.ok(left.stereo);
+  assert.ok(energy(left.stereo!.r) < 1e-9 * energy(left.stereo!.l), "hard left leaves the right side silent");
+  const center = renderSongSpec(parseSongSpec(oneVoice()));
+  assert.deepEqual(center.stereo!.l, center.stereo!.r);
+  close(center.width, 0, 1e-9);
+  const mono = renderSongSpec(parseSongSpec(oneVoice({ stereo: false })));
+  assert.equal(mono.stereo, null);
+  close(mono.gainDb, center.gainDb, 0.05, "a centered stereo part is as loud as the same part in mono");
+  const wav = decodeWav(buildSongExport(parseSongSpec(oneVoice({ stereo: false })), "m", { format: "wav" })[0].data);
+  assert.equal(wav.channels, 1);
+});
+
+test("stereo: ping-pong echoes alternate sides; reverb width 0 is mono", () => {
+  const sr = 44100;
+  const pp = renderSongSpec(
+    parseSongSpec(oneVoice({}, { preset: "pluck", fx: [{ type: "delay", time: 0.5, feedback: 0.6, mix: 0.8, pingpong: true }] })),
+  ).stereo!;
+  const win = (t: number) => [Math.round((t + 0.02) * sr), Math.round((t + 0.2) * sr)] as const;
+  const [a1, b1] = win(0.5);
+  const [a2, b2] = win(1.0);
+  assert.ok(energy(pp.l, a1, b1) > 4 * energy(pp.r, a1, b1), "first echo on the left");
+  assert.ok(energy(pp.r, a2, b2) > 4 * energy(pp.l, a2, b2), "second echo on the right");
+  const narrow = renderSongSpec(parseSongSpec(oneVoice({}, { fx: [{ type: "reverb", mix: 0.5, width: 0 }] }))).stereo!;
+  for (let i = 0; i < narrow.l.length; i += 997) close(narrow.l[i], narrow.r[i], 1e-6);
+  const wide = renderSongSpec(parseSongSpec(oneVoice({}, { fx: [{ type: "reverb", mix: 0.5, width: 1 }] })));
+  assert.ok(wide.width > 0.05, `a wide reverb adds side signal (${wide.width})`);
+});
+
+test("stereo: WAV export has two channels and the loop points in frames; MIDI carries pan", () => {
+  const spec = parseSongSpec(tinySong({ loop: 1, instruments: { lead: { preset: "chip-lead", pan: 0.5 }, drums: { preset: "chip-kit" } } }));
+  const wav = decodeWav(buildSongExport(spec, "t", { format: "wav" })[0].data);
+  assert.equal(wav.channels, 2);
+  assert.equal(wav.samples.length, 4 * 44100);
+  assert.deepEqual(wav.loop, { start: 2 * 44100, end: 4 * 44100 - 1 });
+  const mid = buildSongExport(spec, "t", { format: "midi" })[0].data;
+  const cc = [...mid.entries()].filter(([i, b]) => (b & 0xf0) === 0xb0 && mid[i + 1] === 10).map(([i]) => mid[i + 2]);
+  assert.ok(cc.includes(95), `pan 0.5 → CC10 95 (got ${cc.join(",")})`);
+});

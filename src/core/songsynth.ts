@@ -1,6 +1,7 @@
 /** Renders a song: every note through the sfx synth, channels with their fx, then the master and level. */
 import { LOOP_LOUDNESS_WINDOW, loudnessMax } from "./analysis.ts";
 import { applyFx, dcBlock, limit, peak, scale, trimTail } from "./dsp.ts";
+import { applyFxStereo, mid, panGains, stereoWidth, trimStereo, type Stereo } from "./stereo.ts";
 import { dbToGain, gainToDb } from "./notes.ts";
 import { resolveSfx } from "./sfx.ts";
 import { resolveSong, type Instrument, type NoteEvent, type Song, type SongSpec } from "./song.ts";
@@ -17,7 +18,12 @@ export interface ChannelInfo {
 }
 
 export interface SongRendered {
+  /** Mono mix, or (L + R) / 2 for stereo songs: for previews and analysis. */
   samples: Float32Array;
+  /** Left and right for stereo songs; null when the song is mono. */
+  stereo: Stereo | null;
+  /** Side/mid energy ratio of the mix (0 = mono). */
+  width: number;
   sampleRate: number;
   duration: number;
   loopStart: number | null;
@@ -69,23 +75,37 @@ function renderHit(inst: Instrument, key: string, variation: number, sr: number)
   return out;
 }
 
-function addInto(buf: Float32Array, data: Float32Array, at: number, gain: number, cut: number | null, sr: number): void {
-  const end = Math.min(buf.length, at + data.length, cut ?? Infinity);
+/** A channel strip or the master: one buffer (mono songs) or two (left, right). */
+type Bus = Float32Array[];
+
+function addInto(bus: Bus, data: Float32Array, at: number, gain: number, cut: number | null, pan: [number, number], sr: number): void {
+  const end = Math.min(bus[0].length, at + data.length, cut ?? Infinity);
   const fade = cut !== null ? Math.max(1, Math.round(CUT_FADE * sr)) : 0;
+  const [gl, gr] = bus.length === 2 ? pan : [1, 0];
   for (let i = at; i < end; i++) {
     let v = data[i - at] * gain;
     if (cut !== null && i > cut - fade) v *= (cut - i) / fade;
-    buf[i] += v;
+    bus[0][i] += v * gl;
+    if (bus.length === 2) bus[1][i] += v * gr;
   }
 }
 
-/** One buffer per instrument, after its fx and gain. */
-function renderChannels(song: Song, sr: number): Map<string, Float32Array> {
+function busFx(bus: Bus, sr: number, fx: Song["master"]["fx"]): void {
+  if (bus.length === 2) applyFxStereo({ l: bus[0], r: bus[1] }, sr, fx, 0);
+  else applyFx(bus[0], sr, fx, 0);
+}
+
+const busPeak = (bus: Bus) => Math.max(...bus.map((x) => peak(x)));
+
+/** One bus per instrument (panned in stereo songs), after its fx and gain. */
+function renderChannels(song: Song, sr: number): Map<string, Bus> {
   const total = Math.round((song.duration + TAIL) * sr);
+  const width = song.stereo ? 2 : 1;
   const cache = new NoteCache();
-  const channels = new Map<string, Float32Array>();
+  const channels = new Map<string, Bus>();
   for (const inst of Object.values(song.instruments)) {
-    const buf = new Float32Array(total);
+    const bus: Bus = Array.from({ length: width }, () => new Float32Array(total));
+    const pan = panGains(inst.pan);
     const evs = song.events.filter((e) => e.channel === inst.name);
     let count = 0;
     evs.forEach((ev, k) => {
@@ -95,17 +115,17 @@ function renderChannels(song: Song, sr: number): Map<string, Float32Array> {
       const variation = inst.random ? (count % 8) + 1 : 1;
       count++;
       if (inst.kind === "drums") {
-        for (const key of ev.hits) addInto(buf, cache.get(`${inst.name}|${key}|${variation}`, () => renderHit(inst, key, variation, sr)), at, gain, null, sr);
+        for (const key of ev.hits) addInto(bus, cache.get(`${inst.name}|${key}|${variation}`, () => renderHit(inst, key, variation, sr)), at, gain, null, pan, sr);
       } else {
         for (const midi of ev.midis) {
           const data = cache.get(`${inst.name}|${midi}|${ev.steps}|${variation}`, () => renderMelodic(inst, song, midi, ev, variation, sr));
-          addInto(buf, data, at, gain, next, sr);
+          addInto(bus, data, at, gain, next, pan, sr);
         }
       }
     });
-    applyFx(buf, sr, inst.fx, 0);
-    scale(buf, dbToGain(inst.gain));
-    channels.set(inst.name, buf);
+    busFx(bus, sr, inst.fx);
+    for (const x of bus) scale(x, dbToGain(inst.gain));
+    channels.set(inst.name, bus);
   }
   return channels;
 }
@@ -126,24 +146,32 @@ export function renderSong(song: Song, opts: SongRenderOptions = {}): SongRender
   const end = Math.round(song.duration * sr);
   const loopAt = song.loopStart === null ? null : Math.round(song.loopStart * sr);
 
-  const mixdown = (include: (name: string) => boolean) => {
+  const mixdown = (include: (name: string) => boolean): Bus => {
     const total = Math.round((song.duration + TAIL) * sr);
-    const y = new Float32Array(total);
-    for (const [name, buf] of channels) {
+    const y: Bus = Array.from({ length: song.stereo ? 2 : 1 }, () => new Float32Array(total));
+    for (const [name, bus] of channels) {
       if (!include(name)) continue;
-      for (let i = 0; i < total; i++) y[i] += buf[i];
+      bus.forEach((x, c) => {
+        const dst = y[c];
+        for (let i = 0; i < total; i++) dst[i] += x[i];
+      });
     }
-    applyFx(y, sr, song.master.fx, 0);
-    dcBlock(y, sr);
-    return loopAt === null ? trimTail(y, sr, song.duration) : wrapLoop(y, end, loopAt);
+    busFx(y, sr, song.master.fx);
+    for (const x of y) dcBlock(x, sr);
+    if (loopAt !== null) return y.map((x) => wrapLoop(x, end, loopAt));
+    if (y.length === 2) {
+      const t = trimStereo({ l: y[0], r: y[1] }, sr, song.duration);
+      return [t.l, t.r];
+    }
+    return [trimTail(y[0], sr, song.duration)];
   };
 
   const full = mixdown(() => true);
-  const out = mute.size ? mixdown((n) => !mute.has(n)).slice(0, full.length) : full;
+  const out = mute.size ? mixdown((n) => !mute.has(n)).map((x) => x.slice(0, full[0].length)) : full;
 
-  // Level stage (as for sfx loops: loudness over 3 s windows).
+  // Level stage (as for sfx loops: loudness over 3 s windows; stereo channels add their power).
   const { level } = song.master;
-  const p = peak(full);
+  const p = busPeak(full);
   const peakDb = gainToDb(p);
   const lufs = loudnessMax(full, sr, LOOP_LOUDNESS_WINDOW);
   let gainDb = song.master.gain;
@@ -165,22 +193,25 @@ export function renderSong(song: Song, opts: SongRenderOptions = {}): SongRender
     } else if (level.mode === "peak") gainDb = toCeiling + Math.min(0, song.master.gain);
   }
   const g = dbToGain(gainDb);
-  for (const x of out === full ? [full] : [full, out]) {
-    scale(x, g);
-    if (useLimiter) limit(x, sr, dbToGain(level.ceiling));
+  for (const bus of out === full ? [full] : [full, out]) {
+    for (const x of bus) scale(x, g);
+    if (useLimiter) limit(bus[0], sr, dbToGain(level.ceiling), bus[1]);
   }
 
+  const stereo = out.length === 2 ? { l: out[0], r: out[1] } : null;
   return {
-    samples: out,
+    samples: stereo ? mid(stereo) : out[0],
+    stereo,
     sampleRate: sr,
     duration: song.duration,
     loopStart: song.loopStart,
     gainDb,
     loudness: loudnessMax(full, sr, LOOP_LOUDNESS_WINDOW),
-    peakDb: gainToDb(peak(full)),
+    peakDb: gainToDb(busPeak(full)),
+    width: full.length === 2 ? stereoWidth({ l: full[0], r: full[1] }) : 0,
     shortfallDb,
     limiterDb: useLimiter ? Math.max(0, gainDb - (level.ceiling - peakDb)) : 0,
-    channels: [...channels].map(([name, buf]) => ({ name, peakDb: gainToDb(peak(buf) * g), muted: mute.has(name) })),
+    channels: [...channels].map(([name, bus]) => ({ name, peakDb: gainToDb(busPeak(bus) * g), muted: mute.has(name) })),
   };
 }
 

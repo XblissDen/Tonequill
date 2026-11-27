@@ -4,12 +4,21 @@ import { mixSeed, rng } from "./sfx.ts";
 export type BitDepth = 16 | 24;
 
 /**
- * Mono PCM WAV. 16-bit output gets TPDF dither (deterministic). With loop, a "smpl" chunk marks the whole
+ * PCM WAV, mono or multi-channel. 16-bit output gets TPDF dither (deterministic). With loop, a "smpl" chunk marks the whole
  * file as a forward loop; engines such as Godot (Loop Mode "Detect From WAV") pick it up on import.
  */
-export function encodeWav(samples: Float32Array, sampleRate: number, bits: BitDepth = 16, opts: { loop?: boolean; loopStart?: number } = {}): Buffer {
+export function encodeWav(
+  samples: Float32Array | readonly Float32Array[],
+  sampleRate: number,
+  bits: BitDepth = 16,
+  opts: { loop?: boolean; loopStart?: number } = {},
+): Buffer {
+  // One buffer = mono; an array = channels (left, right), written interleaved.
+  const chans = (Array.isArray(samples) ? samples : [samples]) as Float32Array[];
+  const nch = chans.length;
+  const frames = chans[0].length;
   const bytes = bits / 8;
-  const dataLen = samples.length * bytes;
+  const dataLen = frames * bytes * nch;
   const pad = dataLen & 1;
   const smplLen = opts.loop ? 8 + 60 : 0;
   const buf = Buffer.alloc(44 + dataLen + pad + smplLen);
@@ -19,22 +28,25 @@ export function encodeWav(samples: Float32Array, sampleRate: number, bits: BitDe
   buf.write("fmt ", 12, "ascii");
   buf.writeUInt32LE(16, 16);
   buf.writeUInt16LE(1, 20); // PCM
-  buf.writeUInt16LE(1, 22); // mono
+  buf.writeUInt16LE(nch, 22);
   buf.writeUInt32LE(sampleRate, 24);
-  buf.writeUInt32LE(sampleRate * bytes, 28);
-  buf.writeUInt16LE(bytes, 32);
+  buf.writeUInt32LE(sampleRate * bytes * nch, 28);
+  buf.writeUInt16LE(bytes * nch, 32);
   buf.writeUInt16LE(bits, 34);
   buf.write("data", 36, "ascii");
   buf.writeUInt32LE(dataLen, 40);
   const max = bits === 16 ? 32767 : 8388607;
-  const r = rng(mixSeed(samples.length, sampleRate));
+  const r = rng(mixSeed(frames, sampleRate, nch));
   let o = 44;
-  for (let i = 0; i < samples.length; i++) {
-    const dither = bits === 16 && samples[i] !== 0 ? (r() - r()) : 0;
-    const v = Math.max(-max - 1, Math.min(max, Math.round(samples[i] * max + dither)));
-    if (bits === 16) buf.writeInt16LE(v, o);
-    else buf.writeIntLE(v, o, 3);
-    o += bytes;
+  for (let i = 0; i < frames; i++) {
+    for (const ch of chans) {
+      const x = ch[i] ?? 0;
+      const dither = bits === 16 && x !== 0 ? r() - r() : 0;
+      const v = Math.max(-max - 1, Math.min(max, Math.round(x * max + dither)));
+      if (bits === 16) buf.writeInt16LE(v, o);
+      else buf.writeIntLE(v, o, 3);
+      o += bytes;
+    }
   }
   o += pad;
   if (opts.loop) {
@@ -52,8 +64,8 @@ export function encodeWav(samples: Float32Array, sampleRate: number, bits: BitDe
       0, // sampler data
       0, // loop: cue point id
       0, // loop type: forward
-      Math.max(0, Math.min(samples.length - 1, Math.round(opts.loopStart ?? 0))), // loop start (sample)
-      Math.max(0, samples.length - 1), // loop end (last sample, inclusive)
+      Math.max(0, Math.min(frames - 1, Math.round(opts.loopStart ?? 0))), // loop start (sample frame)
+      Math.max(0, frames - 1), // loop end (last frame, inclusive)
       0, // fraction
       0, // play count: infinite
     ];

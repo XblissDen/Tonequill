@@ -269,7 +269,7 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
         const data = cached(key, () => {
           const r = renderSong(song, { mute });
           return p === "/api/render.wav"
-            ? encodeWav(r.samples, r.sampleRate, 16, r.loopStart !== null ? { loop: true, loopStart: r.loopStart * r.sampleRate } : {})
+            ? encodeWav(r.stereo ? [r.stereo.l, r.stereo.r] : r.samples, r.sampleRate, 16, r.loopStart !== null ? { loop: true, loopStart: r.loopStart * r.sampleRate } : {})
             : renderPianoRoll(song, { bare: true, width: Number(url.searchParams.get("w")) || 900, samples: r.samples, sampleRate: r.sampleRate });
         });
         res.writeHead(200, { "Content-Type": p.endsWith(".wav") ? "audio/wav" : "image/png", "Cache-Control": "no-store" });

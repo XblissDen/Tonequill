@@ -240,14 +240,14 @@ export function delay(x: Float32Array, sr: number, time: number, feedback: numbe
 const COMBS = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
 const ALLPASSES = [556, 441, 341, 225];
 
-/** Freeverb (mono). */
-export function reverb(x: Float32Array, sr: number, size: number, damp: number, mix: number, predelay: number): void {
+/** Freeverb's wet signal for one channel; spread (samples at 44.1 kHz, 23 for the right channel) decorrelates channels. */
+export function reverbWet(x: Float32Array, sr: number, size: number, damp: number, predelay: number, spread = 0): Float32Array {
   const scale = sr / 44100;
   const fb = 0.7 + 0.25 * size;
   const d = damp * 0.4;
   const pre = Math.round(predelay * sr);
-  const combs = COMBS.map((n) => ({ buf: new Float32Array(Math.max(1, Math.round(n * scale))), i: 0, store: 0 }));
-  const aps = ALLPASSES.map((n) => ({ buf: new Float32Array(Math.max(1, Math.round(n * scale))), i: 0 }));
+  const combs = COMBS.map((n) => ({ buf: new Float32Array(Math.max(1, Math.round((n + spread) * scale))), i: 0, store: 0 }));
+  const aps = ALLPASSES.map((n) => ({ buf: new Float32Array(Math.max(1, Math.round((n + spread) * scale))), i: 0 }));
   const wet = new Float32Array(x.length);
   for (let n = 0; n < x.length; n++) {
     const input = (n >= pre ? x[n - pre] : 0) * 0.015;
@@ -267,6 +267,12 @@ export function reverb(x: Float32Array, sr: number, size: number, damp: number, 
     }
     wet[n] = out * 3;
   }
+  return wet;
+}
+
+/** Freeverb (mono). */
+export function reverb(x: Float32Array, sr: number, size: number, damp: number, mix: number, predelay: number): void {
+  const wet = reverbWet(x, sr, size, damp, predelay);
   for (let n = 0; n < x.length; n++) x[n] += mix * wet[n];
 }
 
@@ -352,13 +358,16 @@ export function scale(x: Float32Array, g: number): void {
   for (let i = 0; i < x.length; i++) x[i] *= g;
 }
 
-/** Lookahead peak limiter: keeps |x| ≤ ceiling (linear) with a 3 ms attack and 60 ms release. */
-export function limit(x: Float32Array, sr: number, ceiling: number): void {
+/**
+ * Lookahead peak limiter: keeps |x| ≤ ceiling (linear) with a 3 ms attack and 60 ms release. With linked,
+ * both channels get the same gain (from the louder one), so the stereo image does not shift.
+ */
+export function limit(x: Float32Array, sr: number, ceiling: number, linked?: Float32Array): void {
   const look = Math.max(1, Math.round(0.003 * sr));
   const rel = Math.exp(-1 / (0.06 * sr));
   const need = new Float32Array(x.length);
   for (let i = 0; i < x.length; i++) {
-    const a = Math.abs(x[i]);
+    const a = linked ? Math.max(Math.abs(x[i]), Math.abs(linked[i] ?? 0)) : Math.abs(x[i]);
     need[i] = a > ceiling ? ceiling / a : 1;
   }
   // Minimum over the next `look` samples (O(n·look) is fine for short sounds).
@@ -378,9 +387,10 @@ export function limit(x: Float32Array, sr: number, ceiling: number): void {
     const target = Math.min(1, sum / w);
     env = target < env ? target : target + (env - target) * rel;
     x[i] *= env;
+    if (linked && i < linked.length) linked[i] *= env;
   }
   // Safety: no sample above the ceiling.
-  for (let i = 0; i < x.length; i++) if (Math.abs(x[i]) > ceiling) x[i] = Math.sign(x[i]) * ceiling;
+  for (const ch of linked ? [x, linked] : [x]) for (let i = 0; i < ch.length; i++) if (Math.abs(ch[i]) > ceiling) ch[i] = Math.sign(ch[i]) * ceiling;
 }
 
 /** Trims silence after the last sample above -60 dB (relative to the peak) and fades the cut. */

@@ -150,6 +150,7 @@ export const zFx = z.discriminatedUnion(
         feedback: zNum.optional().describe("0–0.95 (default 0.35)."),
         mix: zNum.optional().describe("Wet level 0–1 (default 0.3)."),
         tone: zNum.optional().describe("Lowpass on the echoes in Hz (default 6000)."),
+        pingpong: z.boolean().optional().describe("Stereo songs: echoes alternate left and right (default false)."),
       })
       .strict(),
     z
@@ -167,6 +168,7 @@ export const zFx = z.discriminatedUnion(
         damp: zNum.optional().describe("0–1 high-frequency damping (default 0.5)."),
         mix: zNum.optional().describe("Wet level 0–1 (default 0.2)."),
         predelay: zNum.optional().describe("Seconds (default 0.01)."),
+        width: zNum.optional().describe("Stereo songs: 0 (mono) … 1 (wide, default)."),
       })
       .strict(),
   ],
@@ -483,8 +485,8 @@ export type Fx =
   | { type: "drive"; amount: Param }
   | { type: "crush"; bits: number; rate: number }
   | { type: "comb"; freq: Param; feedback: number; mix: number }
-  | { type: "delay"; time: number; feedback: number; mix: number; tone: number }
-  | { type: "reverb"; size: number; damp: number; mix: number; predelay: number };
+  | { type: "delay"; time: number; feedback: number; mix: number; tone: number; pingpong: boolean }
+  | { type: "reverb"; size: number; damp: number; mix: number; predelay: number; width: number };
 
 export interface Layer {
   index: number;
@@ -648,6 +650,7 @@ class Resolver {
               feedback: this.num(f.feedback, "feedback", [0, 0.95], 0.35),
               mix: this.num(f.mix, "mix", [0, 1], 0.3),
               tone: this.num(f.tone, "tone", [200, 22000], 6000),
+              pingpong: f.pingpong === true,
             };
           case "reverb":
             return {
@@ -656,6 +659,7 @@ class Resolver {
               damp: this.num(f.damp, "damp", [0, 1], 0.5),
               mix: this.num(f.mix, "mix", [0, 1], 0.2),
               predelay: this.num(f.predelay, "predelay", [0, 0.5], 0.01),
+              width: this.num(f.width, "width", [0, 1], 1),
             };
           default:
             return this.fail(`unknown fx type "${String(f.type)}"`, "type");

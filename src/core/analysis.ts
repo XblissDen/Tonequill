@@ -114,13 +114,20 @@ export const LOUDNESS_WINDOW = 0.1;
 export const LOOP_LOUDNESS_WINDOW = 3;
 
 /** Max K-weighted loudness over sliding windows (default 100 ms, 5 ms hop), in LUFS. Shorter sounds count as padded with silence. */
-export function loudnessMax(x: Float32Array, sr: number, window = LOUDNESS_WINDOW): number {
-  if (!x.length) return SILENT_LUFS;
-  const k = kWeight(x, sr);
+export function loudnessMax(x: Float32Array | readonly Float32Array[], sr: number, window = LOUDNESS_WINDOW): number {
+  // Several channels (stereo) add their K-weighted power, as BS.1770 does for left and right.
+  const chans = (Array.isArray(x) ? x : [x]) as Float32Array[];
+  if (!chans.length || !chans[0].length) return SILENT_LUFS;
+  const ks = chans.map((c) => kWeight(c, sr));
+  const k = { length: ks[0].length };
   const W = Math.round(window * sr);
   const hop = Math.max(1, Math.round(0.005 * sr));
   const cs = new Float64Array(k.length + 1);
-  for (let i = 0; i < k.length; i++) cs[i + 1] = cs[i] + k[i] * k[i];
+  for (let i = 0; i < k.length; i++) {
+    let p = 0;
+    for (const kc of ks) p += kc[i] * kc[i];
+    cs[i + 1] = cs[i] + p;
+  }
   let best = 0;
   const lastStart = Math.max(0, k.length - W);
   for (let s = 0; s <= lastStart; s += hop) {

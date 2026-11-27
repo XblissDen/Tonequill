@@ -90,7 +90,7 @@ export function buildSongExport(spec: SongSpec, name: string, o: { format: SongE
   if (o.format === "midi") return [{ path: `${name}.mid`, data: songToMidi(song), mime: "audio/midi" }];
   const r = renderSong(song, { sampleRate: o.sampleRate });
   const loop = r.loopStart !== null;
-  const data = encodeWav(r.samples, r.sampleRate, o.bitDepth ?? 16, loop ? { loop, loopStart: r.loopStart! * r.sampleRate } : {});
+  const data = encodeWav(r.stereo ? [r.stereo.l, r.stereo.r] : r.samples, r.sampleRate, o.bitDepth ?? 16, loop ? { loop, loopStart: r.loopStart! * r.sampleRate } : {});
   return [{ path: `${name}.wav`, data, mime: "audio/wav" }];
 }
 

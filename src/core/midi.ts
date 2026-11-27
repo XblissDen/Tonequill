@@ -27,7 +27,9 @@ interface Ev {
 }
 
 function track(events: Ev[]): Buffer {
-  events.sort((a, b) => a.tick - b.tick || (a.bytes[0] & 0xf0) - (b.bytes[0] & 0xf0)); // note-offs (0x80) before note-ons (0x90)
+  // Same tick: meta events, then controllers (pan), then note-offs, then note-ons.
+  const rank = (e: Ev) => (e.bytes[0] === 0xff ? 0 : (e.bytes[0] & 0xf0) === 0xb0 ? 1 : (e.bytes[0] & 0xf0) === 0x80 ? 2 : 3);
+  events.sort((a, b) => a.tick - b.tick || rank(a) - rank(b));
   const data: number[] = [];
   let last = 0;
   for (const e of events) {
@@ -60,7 +62,11 @@ export function songToMidi(song: Song): Buffer {
   for (const inst of Object.values(song.instruments)) {
     const drums = inst.kind === "drums";
     const ch = drums ? 9 : channel++ === 9 ? channel++ : channel - 1;
-    const evs: Ev[] = [{ tick: 0, bytes: text(0x03, inst.name) }];
+    const pan = Math.max(0, Math.min(127, Math.round((inst.pan + 1) * 63.5)));
+    const evs: Ev[] = [
+      { tick: 0, bytes: text(0x03, inst.name) },
+      { tick: 0, bytes: [0xb0 | ch, 10, song.stereo ? pan : 64] }, // CC10 pan
+    ];
     for (const e of song.events) {
       if (e.channel !== inst.name) continue;
       const vel = e.velocity > 0 ? 120 : e.velocity < 0 ? 60 : 96;

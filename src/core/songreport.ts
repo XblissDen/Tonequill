@@ -73,13 +73,22 @@ function chordLabel(c: Chord | null, song: Song): string {
   return song.key ? `${c.name} (${romanNumeral(c, song.key)})` : c.name;
 }
 
+/** -0.3 → "L30", 0.5 → "R50", 0 → "C". */
+export function panLabel(p: number): string {
+  const v = Math.round(Math.abs(p) * 100);
+  return v === 0 ? "C" : `${p < 0 ? "L" : "R"}${v}`;
+}
+
 export function songHeadline(name: string, spec: SongSpec, song: Song): string {
   const loop =
     song.loopBar === null ? "no loop" : song.loopBar === 0 ? "loops from bar 1" : `intro ${song.loopBar} bar(s), loops from bar ${song.loopBar + 1}`;
   const insts = Object.entries(spec.instruments)
-    .map(([n, i]) => `${n} (${i.preset ?? (i.drums ? "custom kit" : "custom")})`)
+    .map(([n, i]) => {
+      const pan = song.stereo && song.instruments[n].pan ? `, ${panLabel(song.instruments[n].pan)}` : "";
+      return `${n} (${i.preset ?? (i.drums ? "custom kit" : "custom")}${pan})`;
+    })
     .join(", ");
-  return `"${name}" · song · ${song.tempo} BPM · ${song.beats}/4 in ${STEP_NAMES[song.steps] ?? `${song.steps} steps/beat`}${song.swing ? ` · swing ${song.swing}` : ""} · ${song.key?.name ?? "no key"} · ${song.bars} bars (${clock(song.duration)}) · ${loop} · instruments: ${insts}`;
+  return `"${name}" · song · ${song.tempo} BPM · ${song.beats}/4 in ${STEP_NAMES[song.steps] ?? `${song.steps} steps/beat`}${song.swing ? ` · swing ${song.swing}` : ""}${song.stereo ? "" : " · mono"} · ${song.key?.name ?? "no key"} · ${song.bars} bars (${clock(song.duration)}) · ${loop} · instruments: ${insts}`;
 }
 
 /** Sections with the chord of every bar; repeated sections point back instead of repeating. */
@@ -193,7 +202,7 @@ export function songSummaryText(name: string, spec: SongSpec, song: Song, r: Son
   const level = song.master.level;
   const lines = [
     songHeadline(name, spec, song),
-    `Level: ${db(r.loudness, "LUFS")} over 3 s windows${level.mode === "loudness" ? ` (target ${level.target})` : ""} · peak ${db(r.peakDb, "dBFS")} · channel peaks ${r.channels.map((c) => `${c.name} ${db(c.peakDb)}`).join(", ")}`,
+    `Level: ${db(r.loudness, "LUFS")} over 3 s windows${level.mode === "loudness" ? ` (target ${level.target})` : ""} · peak ${db(r.peakDb, "dBFS")} · channel peaks ${r.channels.map((c) => `${c.name} ${db(c.peakDb)}`).join(", ")}${r.stereo ? ` · stereo width ${r.width.toFixed(2)} (side/mid; 0 = mono)` : ""}`,
     harmonyText(song),
     channelsText(song),
   ];

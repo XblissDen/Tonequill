@@ -289,11 +289,12 @@ const zSongInput = z
     beats: z.number().int().optional().describe("Beats per bar (default 4)."),
     steps: z.number().int().optional().describe("Steps per beat (default 4 = 16ths)."),
     swing: z.number().optional(),
+    stereo: z.boolean().optional().describe("Default true (instrument pan, wide reverb); false = mono."),
     key: z.string().optional().describe('"A minor", "C major", "D dorian"…'),
     seed: z.number().int().optional(),
     instruments: z
       .record(z.string(), z.record(z.string(), z.unknown()))
-      .describe(`name → {preset} or {layers} or {drums}, plus transpose, fx, gain, poly. Presets: ${[...Object.keys(MELODIC), ...Object.keys(KITS)].join(", ")}.`),
+      .describe(`name → {preset} or {layers} or {drums}, plus transpose, fx, gain, pan (-1…1), poly. Presets: ${[...Object.keys(MELODIC), ...Object.keys(KITS)].join(", ")}.`),
     patterns: z
       .record(z.string(), z.record(z.string(), z.union([z.string(), z.array(z.string())])))
       .describe(

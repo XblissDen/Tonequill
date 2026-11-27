@@ -38,6 +38,7 @@ export const zInstrument = z
     transpose: z.number().int().min(-48).max(48).optional().describe("Semitones added to every note (12 = an octave up)."),
     fx: z.array(zFx).max(8).optional().describe("Effects on this instrument's channel (replace the preset's)."),
     gain: z.number().min(-48).max(24).optional().describe("Channel level in dB."),
+    pan: z.number().min(-1).max(1).optional().describe("Stereo position: -1 left, 0 center (default), 1 right."),
     poly: z.boolean().optional().describe("Let notes ring over each other (default: a new note cuts the last, except pads, plucks, bells, keys, organ)."),
   })
   .strict();
@@ -51,6 +52,7 @@ export const zSongSpec = z
     beats: z.number().int().min(1).max(16).optional().describe("Beats per bar (default 4)."),
     steps: z.number().int().min(1).max(8).optional().describe("Steps per beat (default 4: sixteenth notes)."),
     swing: z.number().min(0).max(0.5).optional().describe("Delay every second step by this fraction of a step (0.2–0.33 = shuffle)."),
+    stereo: z.boolean().optional().describe("Render in stereo (default true): instrument pan, wide reverb, ping-pong delay. false = mono."),
     key: z.string().optional().describe('e.g. "A minor", "C major", "D dorian"; notes outside it are flagged.'),
     seed: z.number().int().optional(),
     instruments: z.record(z.string(), zInstrument),
@@ -103,6 +105,7 @@ export interface Instrument {
   kit?: Record<string, { spec: SfxSpec; gain: number }>;
   fx: Fx[];
   gain: number;
+  pan: number;
   poly: boolean;
   /** The spec has rand/pick values, so notes roll different variations. */
   random: boolean;
@@ -113,6 +116,7 @@ export interface Song {
   beats: number;
   steps: number;
   swing: number;
+  stereo: boolean;
   stepTime: number;
   barTime: number;
   key: Key | null;
@@ -195,7 +199,7 @@ function resolveInstrument(name: string, raw: InstrumentSpec, seed: number): Ins
       }
       kit[key] = { spec, gain: hit.gain ?? 0 };
     }
-    return { name, kind: "drums", kit, root, transpose, fx, gain, poly: true, random: hasRandom(drums) };
+    return { name, kind: "drums", kit, root, transpose, fx, gain, pan: raw.pan ?? 0, poly: true, random: hasRandom(drums) };
   }
 
   const layers = withPlaceholderLength((raw.layers ?? melodic!.layers) as LayerSpec[]);
@@ -206,7 +210,7 @@ function resolveInstrument(name: string, raw: InstrumentSpec, seed: number): Ins
   } catch (e) {
     fail(path, (e as Error).message.replace(/^Invalid sfx spec:\n/, ""));
   }
-  return { name, kind: "melodic", spec, root, transpose, fx, gain, poly: raw.poly ?? melodic?.poly ?? false, random };
+  return { name, kind: "melodic", spec, root, transpose, fx, gain, pan: raw.pan ?? 0, poly: raw.poly ?? melodic?.poly ?? false, random };
 }
 
 interface Token {
@@ -382,6 +386,7 @@ export function resolveSong(spec: SongSpec): Song {
     beats,
     steps,
     swing,
+    stereo: spec.stereo !== false,
     stepTime,
     barTime: barSteps * stepTime,
     key,
@@ -431,7 +436,7 @@ export function songDocFromJSON(json: unknown): SongDoc {
 export function songDocToJSON(doc: SongDoc): Record<string, unknown> {
   const s = doc.spec;
   const out: Record<string, unknown> = { tonequill: 1, kind: "song" };
-  for (const k of ["notes", "tempo", "beats", "steps", "swing", "key", "seed", "loop"] as const) if (s[k] !== undefined) out[k] = s[k];
+  for (const k of ["notes", "tempo", "beats", "steps", "swing", "stereo", "key", "seed", "loop"] as const) if (s[k] !== undefined) out[k] = s[k];
   out.instruments = s.instruments;
   out.patterns = s.patterns;
   out.sequence = s.sequence;
