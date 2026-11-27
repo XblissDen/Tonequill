@@ -1,10 +1,12 @@
 # Tonequill
 
+[![CI](https://github.com/XblissDen/Tonequill/actions/workflows/ci.yml/badge.svg)](https://github.com/XblissDen/Tonequill/actions/workflows/ci.yml)
+
 A local, open-source sound-effects and music studio that **Claude Code designs and composes in**. It is the audio sibling of [Dotquill](https://github.com/XblissDen/Dotquill).
 
 Claude gets synthesis tools over [MCP](https://modelcontextprotocol.io): oscillators, noise, envelopes, pitch sweeps, arpeggios, FM, filters, drive, bitcrush, delay and reverb, layered into one sound with random variations, and songs written as tracker-style patterns for those instruments. You listen in a live browser player and export game-ready files. No audio model, no GPU, no cloud: every sound and song is a small JSON file that Claude writes, and a deterministic synth renders.
 
-![The Tonequill player: sound list, five footstep variations, waveform and spectrogram with a playhead, loudness metrics, layers with mute and solo](docs/player.jpg)
+![The Tonequill player with the dungeon demo song: piano roll and mix waveform, tempo, key, loop and loudness, instruments with mute and solo, the audit, and the chords of every bar](docs/player.png)
 
 ## Claude can't hear. How does this work?
 
@@ -56,7 +58,7 @@ Songs are tracker-style: instruments (built-in chip, synth and keys presets, or 
 Node.js **22.18+**.
 
 ```sh
-git clone <this repo> tonequill
+git clone https://github.com/XblissDen/Tonequill.git tonequill
 cd tonequill
 npm install
 ```

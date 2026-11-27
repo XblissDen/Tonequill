@@ -1,7 +1,7 @@
 {
   "name": "tonequill",
   "version": "0.1.0",
-  "description": "Local, open-source sound-effects studio that Claude Code (or any MCP client) designs in: procedural synthesis, a live browser player and game-ready exports.",
+  "description": "Local, open-source sound-effects and music studio that Claude Code (or any MCP client) composes in: procedural synthesis, tracker-style songs, a live browser player and game-ready exports (WAV with loop points, Godot, MIDI). No audio model, no GPU, no cloud.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -25,7 +25,13 @@
     "claude-code",
     "gamedev",
     "godot",
-    "game-audio"
+    "game-audio",
+    "sound-effects",
+    "procedural-audio",
+    "chiptune",
+    "music",
+    "tracker",
+    "midi"
   ],
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
@@ -36,5 +42,10 @@
     "@types/node": "^26.6.10",
     "@types/pngjs": "^6.0.5",
     "typescript": "^7.0.2"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/XblissDen/Tonequill.git"
+  },
+  "homepage": "https://github.com/XblissDen/Tonequill#readme"
 }
