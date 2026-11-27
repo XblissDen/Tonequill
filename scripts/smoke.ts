@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { PRESET_NAMES } from "../src/core/presets.ts";
+import { SONG_PRESET_NAMES } from "../src/core/songpresets.ts";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
 const dir = path.resolve(process.argv[2] ?? (await mkdtemp(path.join(os.tmpdir(), "tonequill-smoke-"))));
@@ -51,12 +52,12 @@ async function call(name: string, args: Record<string, unknown>, expectError = f
   return text;
 }
 
-const SCRATCH = ["smoke/coin", "smoke/zap", "smoke/zap2", "smoke/zap-renamed", "smoke/steps"];
+const SCRATCH = ["smoke/coin", "smoke/zap", "smoke/zap2", "smoke/zap-renamed", "smoke/steps", "smoke/theme", "smoke/theme2"];
 for (const n of SCRATCH) await client.callTool({ name: "manage_sound", arguments: { action: "delete", name: n } });
 
 const tools = (await client.listTools()).tools.map((t) => t.name);
 console.log(`Tools (${tools.length}): ${tools.join(", ")}`);
-assert.equal(tools.length, 12);
+assert.equal(tools.length, 15);
 
 await call("guide", { topic: "workflow" }, false, true);
 await call("guide", { topic: "all" }, false, true);
@@ -131,6 +132,44 @@ await call("manage_sound", { action: "delete", name: "smoke/zap-renamed" });
 t = await call("play", { name: "smoke/coin" });
 assert.match(t, /disabled/);
 
+// ---- songs ----
+await call("guide", { topic: "music" }, false, true);
+t = await call("create_song", { name: "smoke/theme", preset: "chip-adventure", preview: true });
+assert.match(t, /C \(I\) · Am \(vi\) · F \(IV\) · G \(V\)/);
+assert.match(t, /loops from bar 1/);
+t = await call("edit_song", { name: "smoke/theme", set: [{ path: "patterns.A.lead.3", value: "D5 - - - B4 - D5 - G5 - - - F#5 - . ." }] });
+assert.match(t, /outside C major: lead bar 4 step 13 F#5/);
+t = await call("edit_song", { name: "smoke/theme", set: [{ path: "patterns.A.lead.0", value: "E5 - G5" }] }, true);
+assert.match(t, /bar 1 has 3 steps/);
+t = await call("edit_song", {
+  name: "smoke/theme",
+  set: [
+    { path: "patterns.intro", value: { drums: ["k . . . k . . . k . . . s s s! s"] } },
+    { path: "sequence", value: ["intro", "A", "A"] },
+    { path: "loop", value: 1 },
+  ],
+});
+assert.match(t, /intro 1 bar\(s\), loops from bar 2/);
+t = await call("get_song", { name: "smoke/theme" });
+assert.match(t, /"sequence": \["intro", "A", "A"\]/);
+await call("render_preview", { name: "smoke/theme", fromBar: 1, toBar: 5 });
+t = await call("audit", { name: "smoke/theme" });
+assert.match(t, /outside C major/);
+t = await call("export", { name: "smoke/theme", format: "midi" });
+assert.match(t, /theme\.mid/);
+await call("export", { name: "smoke/theme", format: "wav" });
+t = await call("analyze_wav", { path: "exports/smoke/theme.wav" });
+assert.match(t, /44100 Hz/);
+await call("export", { name: "smoke/theme", format: "godot-randomizer" }, true);
+await call("get_sfx", { name: "smoke/theme" }, true);
+await call("manage_sound", { action: "duplicate", name: "smoke/theme", to: "smoke/theme2" });
+t = await call("list_sounds", {});
+assert.match(t, /smoke\/theme2: song, 140 BPM, loops/);
+await call("manage_sound", { action: "delete", name: "smoke/theme2" });
+t = await call("play", { name: "smoke/theme" });
+assert.match(t, /disabled/);
+
+for (const p of SONG_PRESET_NAMES) await call("create_song", { name: `songs/${p}`, preset: p, overwrite: true }, false, true);
 for (const p of PRESET_NAMES) await call("create_sfx", { name: `presets/${p}`, preset: p, overwrite: true }, false, true);
 t = await call("list_sounds", {});
 assert.ok(t.includes(`presets/${PRESET_NAMES.at(-1)}`));

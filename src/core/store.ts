@@ -1,8 +1,11 @@
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { docFromJSON, docToJSON, stringifySpec, type SfxDoc } from "./sfx.ts";
+import { songDocFromJSON, songDocToJSON, type SongDoc } from "./song.ts";
 
-export const EXT = ".sfx.json";
+export type Kind = "sfx" | "song";
+export const EXTS: Record<Kind, string> = { sfx: ".sfx.json", song: ".song.json" };
+const KINDS = Object.keys(EXTS) as Kind[];
 export const META_DIR = ".tonequill";
 export const EXPORTS_DIR = "exports";
 /** Workspace folder name when none is given. */
@@ -19,19 +22,26 @@ export function validateName(name: string): string {
   const n = String(name)
     .trim()
     .replace(/\\/g, "/")
-    .replace(/\.sfx\.json$/i, "");
+    .replace(/\.(sfx|song)\.json$/i, "");
   if (n.length === 0 || n.length > 120 || !NAME_RE.test(n)) {
-    throw new Error(`Invalid sound name "${name}". Use letters, digits, "-" and "_", optionally in folders like "ui/click".`);
+    throw new Error(`Invalid name "${name}". Use letters, digits, "-" and "_", optionally in folders like "ui/click".`);
   }
   return n;
 }
 
+/** The kind of a workspace file name, or null for other files. */
+export function kindOfFile(file: string): Kind | null {
+  return KINDS.find((k) => file.endsWith(EXTS[k])) ?? null;
+}
+
 export interface SoundSummary {
   name: string;
+  kind: Kind;
   category?: string;
   layers?: number;
   variations?: number;
   loop?: boolean;
+  tempo?: number;
   notes?: string;
   updated?: string;
   error?: string;
@@ -75,7 +85,20 @@ export function serializeDoc(doc: SfxDoc): string {
   return stringifySpec(docToJSON(doc)) + "\n";
 }
 
-/** A folder of `*.sfx.json` sounds plus a hidden `.tonequill/` dir for history, trash and player focus. */
+export function serializeSong(doc: SongDoc): string {
+  return stringifySpec(songDocToJSON(doc)) + "\n";
+}
+
+function validateContent(kind: Kind, text: string): void {
+  const json = JSON.parse(text);
+  if (kind === "song") songDocFromJSON(json);
+  else docFromJSON(json);
+}
+
+/**
+ * A folder of sounds (`*.sfx.json`) and songs (`*.song.json`) plus a hidden `.tonequill/` dir for
+ * history, trash and player focus. A name belongs to one kind at a time.
+ */
 export class Workspace {
   readonly root: string;
   private readonly locks = new Map<string, Promise<unknown>>();
@@ -92,8 +115,19 @@ export class Workspace {
     return path.join(this.root, EXPORTS_DIR);
   }
 
-  file(name: string): string {
-    return path.join(this.root, ...validateName(name).split("/")) + EXT;
+  file(name: string, kind: Kind = "sfx"): string {
+    return path.join(this.root, ...validateName(name).split("/")) + EXTS[kind];
+  }
+
+  /** Which kind of file exists under this name, or null. */
+  kindOf(name: string): Kind | null {
+    return KINDS.find((k) => existsSync(this.file(name, k))) ?? null;
+  }
+
+  requireKind(name: string): Kind {
+    const k = this.kindOf(name);
+    if (!k) throw new Error(`"${validateName(name)}" not found. Use list_sounds to see what exists.`);
+    return k;
   }
 
   private historyDir(name: string): string {
@@ -109,7 +143,7 @@ export class Workspace {
     }
   }
 
-  /** Serializes async work per sound so parallel tool calls cannot clobber each other. */
+  /** Serializes async work per name so parallel tool calls cannot clobber each other. */
   async withLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
     const key = validateName(name).toLowerCase();
     const prev = this.locks.get(key) ?? Promise.resolve();
@@ -124,54 +158,75 @@ export class Workspace {
   }
 
   async exists(name: string): Promise<boolean> {
-    return existsSync(this.file(name));
+    return this.kindOf(name) !== null;
   }
 
   async readRaw(name: string): Promise<string> {
+    const kind = this.requireKind(name);
+    return retry(() => fs.readFile(this.file(name, kind), "utf8"));
+  }
+
+  private async parse(name: string, kind: Kind): Promise<unknown> {
+    const raw = await retry(() => fs.readFile(this.file(name, kind), "utf8"));
     try {
-      return await retry(() => fs.readFile(this.file(name), "utf8"));
+      return JSON.parse(raw);
     } catch (e) {
-      if (isCode(e, "ENOENT")) throw new Error(`Sound "${validateName(name)}" not found. Use list_sounds to see what exists.`);
-      throw e;
+      throw new Error(`"${validateName(name)}" is not valid JSON: ${(e as Error).message}`);
     }
   }
 
   async load(name: string): Promise<SfxDoc> {
-    const raw = await this.readRaw(name);
-    let json: unknown;
+    const kind = this.requireKind(name);
+    if (kind !== "sfx") throw new Error(`"${validateName(name)}" is a song; use get_song / edit_song.`);
     try {
-      json = JSON.parse(raw);
-    } catch (e) {
-      throw new Error(`Sound "${validateName(name)}" is not valid JSON: ${(e as Error).message}`);
-    }
-    try {
-      return docFromJSON(json);
+      return docFromJSON(await this.parse(name, "sfx"));
     } catch (e) {
       throw new Error(`Sound "${validateName(name)}" is not readable:\n${(e as Error).message}`);
     }
   }
 
+  async loadSong(name: string): Promise<SongDoc> {
+    const kind = this.requireKind(name);
+    if (kind !== "song") throw new Error(`"${validateName(name)}" is a sound effect; use get_sfx / edit_sfx.`);
+    try {
+      return songDocFromJSON(await this.parse(name, "song"));
+    } catch (e) {
+      throw new Error(`Song "${validateName(name)}" is not readable:\n${(e as Error).message}`);
+    }
+  }
+
   async save(name: string, doc: SfxDoc, opts: { history?: boolean } = {}): Promise<void> {
+    doc.updated = new Date().toISOString();
+    await this.write(name, "sfx", serializeDoc(doc), opts.history !== false);
+  }
+
+  async saveSong(name: string, doc: SongDoc, opts: { history?: boolean } = {}): Promise<void> {
+    doc.updated = new Date().toISOString();
+    await this.write(name, "song", serializeSong(doc), opts.history !== false);
+  }
+
+  private async write(name: string, kind: Kind, text: string, history: boolean): Promise<void> {
     await this.ensure();
-    const file = this.file(name);
-    if (opts.history !== false) {
+    const other = this.kindOf(name);
+    if (other && other !== kind) throw new Error(`"${validateName(name)}" is already a ${other === "song" ? "song" : "sound effect"}; pick another name.`);
+    const file = this.file(name, kind);
+    if (history) {
       try {
-        await this.pushHistory(name, await fs.readFile(file));
+        await this.pushHistory(name, kind, await fs.readFile(file));
       } catch (e) {
         if (!isCode(e, "ENOENT")) throw e;
       }
     }
-    doc.updated = new Date().toISOString();
     await fs.mkdir(path.dirname(file), { recursive: true });
-    await atomicWrite(file, serializeDoc(doc));
+    await atomicWrite(file, text);
   }
 
-  private async pushHistory(name: string, content: Buffer): Promise<void> {
+  private async pushHistory(name: string, kind: Kind, content: Buffer): Promise<void> {
     const dir = this.historyDir(name);
     await fs.mkdir(dir, { recursive: true });
     const stamp = `${Date.now()}-${process.hrtime.bigint().toString().slice(-6)}`;
-    await fs.writeFile(path.join(dir, `${stamp}${EXT}`), content);
-    const files = (await fs.readdir(dir)).filter((f) => f.endsWith(EXT)).sort();
+    await fs.writeFile(path.join(dir, `${stamp}${EXTS[kind]}`), content);
+    const files = (await fs.readdir(dir)).filter((f) => kindOfFile(f)).sort();
     for (const f of files.slice(0, Math.max(0, files.length - HISTORY_LIMIT))) await fs.rm(path.join(dir, f), { force: true });
   }
 
@@ -180,40 +235,42 @@ export class Workspace {
     const dir = this.historyDir(name);
     let files: string[];
     try {
-      files = (await fs.readdir(dir)).filter((f) => f.endsWith(EXT)).sort();
+      files = (await fs.readdir(dir)).filter((f) => kindOfFile(f)).sort();
     } catch {
       return false;
     }
     const last = files.at(-1);
     if (!last) return false;
+    const kind = kindOfFile(last)!;
     const snap = path.join(dir, last);
     const content = await fs.readFile(snap);
-    docFromJSON(JSON.parse(content.toString("utf8")));
-    await fs.mkdir(path.dirname(this.file(name)), { recursive: true });
-    await atomicWrite(this.file(name), content);
+    validateContent(kind, content.toString("utf8"));
+    await fs.mkdir(path.dirname(this.file(name, kind)), { recursive: true });
+    await atomicWrite(this.file(name, kind), content);
     await fs.rm(snap, { force: true });
     return true;
   }
 
   async historyCount(name: string): Promise<number> {
     try {
-      return (await fs.readdir(this.historyDir(name))).filter((f) => f.endsWith(EXT)).length;
+      return (await fs.readdir(this.historyDir(name))).filter((f) => kindOfFile(f)).length;
     } catch {
       return 0;
     }
   }
 
-  /** Moves the sound into `.tonequill/trash` (recoverable by hand). */
+  /** Moves the file into `.tonequill/trash` (recoverable by hand). */
   async remove(name: string): Promise<string> {
     const n = validateName(name);
+    const kind = this.requireKind(n);
     await this.ensure();
     const trash = path.join(this.metaDir, "trash");
     await fs.mkdir(trash, { recursive: true });
-    const dest = path.join(trash, `${n.replace(/\//g, "__")}.${Date.now()}${EXT}`);
-    await retry(() => fs.rename(this.file(n), dest));
-    // A later sound with the same name must not "undo" into this one.
+    const dest = path.join(trash, `${n.replace(/\//g, "__")}.${Date.now()}${EXTS[kind]}`);
+    await retry(() => fs.rename(this.file(n, kind), dest));
+    // A later file with the same name must not "undo" into this one.
     await fs.rm(this.historyDir(n), { recursive: true, force: true });
-    await this.pruneEmptyDirs(path.dirname(this.file(n)));
+    await this.pruneEmptyDirs(path.dirname(this.file(n, kind)));
     return dest;
   }
 
@@ -229,10 +286,11 @@ export class Workspace {
   }
 
   async rename(from: string, to: string): Promise<void> {
-    if (await this.exists(to)) throw new Error(`Sound "${validateName(to)}" already exists.`);
-    await fs.mkdir(path.dirname(this.file(to)), { recursive: true });
-    await retry(() => fs.rename(this.file(from), this.file(to)));
-    await this.pruneEmptyDirs(path.dirname(this.file(from)));
+    const kind = this.requireKind(from);
+    if (await this.exists(to)) throw new Error(`"${validateName(to)}" already exists.`);
+    await fs.mkdir(path.dirname(this.file(to, kind)), { recursive: true });
+    await retry(() => fs.rename(this.file(from, kind), this.file(to, kind)));
+    await this.pruneEmptyDirs(path.dirname(this.file(from, kind)));
     try {
       await fs.mkdir(path.dirname(this.historyDir(to)), { recursive: true });
       await fs.rename(this.historyDir(from), this.historyDir(to));
@@ -269,27 +327,31 @@ export class Workspace {
         if (e.isDirectory()) {
           if (e.name.startsWith(".") || e.name === "node_modules" || (!prefix && e.name === EXPORTS_DIR)) continue;
           await walk(path.join(dir, e.name), `${prefix}${e.name}/`);
-        } else if (e.isFile() && e.name.endsWith(EXT)) {
-          const name = prefix + e.name.slice(0, -EXT.length);
-          try {
-            validateName(name);
-          } catch {
-            continue;
-          }
-          try {
-            const j = JSON.parse(await fs.readFile(path.join(dir, e.name), "utf8"));
-            out.push({
-              name,
-              category: j.category,
-              layers: Array.isArray(j.layers) ? j.layers.length : undefined,
-              variations: j.variations ?? 1,
-              loop: j.loop ? true : undefined,
-              notes: typeof j.notes === "string" ? j.notes : undefined,
-              updated: j.updated,
-            });
-          } catch (err) {
-            out.push({ name, error: (err as Error).message });
-          }
+          continue;
+        }
+        const kind = e.isFile() ? kindOfFile(e.name) : null;
+        if (!kind) continue;
+        const name = prefix + e.name.slice(0, -EXTS[kind].length);
+        try {
+          validateName(name);
+        } catch {
+          continue;
+        }
+        try {
+          const j = JSON.parse(await fs.readFile(path.join(dir, e.name), "utf8"));
+          out.push({
+            name,
+            kind,
+            category: kind === "song" ? "music" : j.category,
+            layers: Array.isArray(j.layers) ? j.layers.length : undefined,
+            variations: kind === "sfx" ? (j.variations ?? 1) : undefined,
+            loop: kind === "song" ? j.loop !== false : j.loop ? true : undefined,
+            tempo: kind === "song" ? j.tempo : undefined,
+            notes: typeof j.notes === "string" ? j.notes : undefined,
+            updated: j.updated,
+          });
+        } catch (err) {
+          out.push({ name, kind, error: (err as Error).message });
         }
       }
     };

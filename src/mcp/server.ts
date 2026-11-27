@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Tonequill MCP server (stdio). Claude Code launches it; it reads and writes `*.sfx.json`
- * sounds in a workspace folder and starts the live player on first use.
+ * Tonequill MCP server (stdio). Claude Code launches it; it reads and writes `*.sfx.json` sounds
+ * and `*.song.json` songs in a workspace folder and starts the live player on first use.
  *
  *   node src/mcp/server.ts [--dir <workspace>]
  *   env: TONEQUILL_DIR, TONEQUILL_PORT (default 7430), TONEQUILL_NO_PLAYER=1
@@ -15,7 +15,13 @@ import { z } from "zod";
 import { analysisText, analyze, timelineText } from "../core/analysis.ts";
 import { findingsText } from "../core/audit.ts";
 import { applyLayerOp, setPath, type LayerOp } from "../core/edit.ts";
-import { buildExport, EXPORT_FORMATS, findGodotResDir, PLAYBACK_MODES, writeExport } from "../core/export.ts";
+import { buildExport, buildSongExport, EXPORT_FORMATS, findGodotResDir, PLAYBACK_MODES, writeExport } from "../core/export.ts";
+import { KITS, MELODIC } from "../core/instruments.ts";
+import { newSongDoc, parseSongSpec, resolveSong, type SongDoc, type SongSpec } from "../core/song.ts";
+import { SONG_PRESET_NAMES, SONG_PRESETS } from "../core/songpresets.ts";
+import { buildSongReport, songHeadline, songSummaryText } from "../core/songreport.ts";
+import { renderSong } from "../core/songsynth.ts";
+import { renderPianoRoll } from "../core/songview.ts";
 import { GUIDE, GUIDE_TOPICS } from "../core/guide.ts";
 import { PRESET_NAMES, PRESETS } from "../core/presets.ts";
 import { renderPreview, renderVariations } from "../core/preview.ts";
@@ -102,6 +108,21 @@ async function commit(name: string, doc: SfxDoc, preview: boolean | undefined, v
   return ok(text, preview ? [imageContent(previewImage(name, doc.spec))] : []);
 }
 
+function songImage(name: string, spec: SongSpec, fromBar?: number, toBar?: number): Buffer {
+  const song = resolveSong(spec);
+  const r = renderSong(song);
+  const title = `${name.toUpperCase()} · ${song.tempo} BPM · ${song.key?.name.toUpperCase() ?? "NO KEY"} · ${song.bars} BARS`;
+  return renderPianoRoll(song, { title, samples: r.samples, sampleRate: r.sampleRate, fromBar, toBar });
+}
+
+async function commitSong(name: string, doc: SongDoc, preview: boolean | undefined, verb: string): Promise<CallToolResult> {
+  const rep = buildSongReport(doc.spec);
+  await ws.saveSong(name, doc);
+  await ws.setFocus(name);
+  const text = `${verb} ${songSummaryText(name, doc.spec, rep.song, rep.render, rep.findings)}`;
+  return ok(text, preview ? [imageContent(songImage(name, doc.spec))] : []);
+}
+
 // ---------- schemas ----------
 
 const zName = z.string().describe('Sound name, e.g. "coin" or "ui/click" (folders allowed).');
@@ -143,7 +164,8 @@ const zLayerOp = z.discriminatedUnion("action", [
 const INSTRUCTIONS = `Tonequill is a local sound-effects studio for games. You design sounds as synth layers + effects in *.sfx.json files; the user listens in a live browser player (open_player, play) and exports WAVs or Godot resources.
 Before your first sound in a session, read guide (topic "workflow", then "format"); read "synthesis", "recipes", "levels", "variations" or "godot" when relevant, and "retro" (sfxr-style 8-bit), "percussion" (drums, metal, bells, FM) "everyday" (phone tones, sirens, bubbles, doors, motors, hum, gravel and snow steps) or "ambience" (seamless loops: fire, rain, wind) for ready-to-use specs.
 You cannot hear: every create/edit returns measurements (length, loudness, envelope, pitch path, band balance, warnings). Check them against your intent and use render_preview (waveform, level, spectrogram, per-layer lanes, variations) before calling a sound done; run audit at the end, then play it for the user and ask for feedback.
-Sounds are files <workspace>/<name>.sfx.json (workspace: ${ws.root}). Exports go to <workspace>/exports unless outDir is given.`;
+Music: create_song / edit_song / get_song write songs (*.song.json): instruments, patterns as rows of steps, and a sequence; read guide topic "music" first. Every song change returns the chords by bar, part ranges and notes outside the key; render_preview shows the piano roll.
+Sounds are files <workspace>/<name>.sfx.json, songs <name>.song.json (workspace: ${ws.root}). Exports go to <workspace>/exports unless outDir is given.`;
 
 const server = new McpServer({ name: "tonequill", version: VERSION }, { instructions: INSTRUCTIONS });
 
@@ -173,7 +195,9 @@ server.registerTool(
       const lines = items.map((s) =>
         s.error
           ? `- ${s.name}: unreadable (${s.error})`
-          : `- ${s.name}: ${s.category ?? "other"}, ${s.layers} layer(s), ${s.variations} variation(s)${s.notes ? ` · ${s.notes.slice(0, 80)}` : ""}`,
+          : s.kind === "song"
+            ? `- ${s.name}: song, ${s.tempo} BPM${s.loop ? ", loops" : ""}${s.notes ? ` · ${s.notes.slice(0, 80)}` : ""}`
+            : `- ${s.name}: ${s.category ?? "other"}, ${s.layers} layer(s), ${s.variations} variation(s)${s.loop ? ", loop" : ""}${s.notes ? ` · ${s.notes.slice(0, 80)}` : ""}`,
       );
       return ok(`${items.length} sound(s) in ${ws.root}:\n${lines.join("\n")}`);
     }),
@@ -258,6 +282,99 @@ server.registerTool(
     }),
 );
 
+const zSongInput = z
+  .object({
+    notes: z.string().optional(),
+    tempo: z.number().describe("BPM"),
+    beats: z.number().int().optional().describe("Beats per bar (default 4)."),
+    steps: z.number().int().optional().describe("Steps per beat (default 4 = 16ths)."),
+    swing: z.number().optional(),
+    key: z.string().optional().describe('"A minor", "C major", "D dorian"…'),
+    seed: z.number().int().optional(),
+    instruments: z
+      .record(z.string(), z.record(z.string(), z.unknown()))
+      .describe(`name → {preset} or {layers} or {drums}, plus transpose, fx, gain, poly. Presets: ${[...Object.keys(MELODIC), ...Object.keys(KITS)].join(", ")}.`),
+    patterns: z
+      .record(z.string(), z.record(z.string(), z.union([z.string(), z.array(z.string())])))
+      .describe(
+        'pattern → instrument → bars of steps. Melodic: "C4", "C4+E4+G4", "-" hold, "." rest; drums: kit keys "k", "s", "h", "k+h"; "!" accent, "?" soft. One string per bar (array) or bars split by "|".',
+      ),
+    sequence: z.array(z.string()).describe("Pattern names in play order."),
+    loop: z.union([z.boolean(), z.number().int()]).optional().describe("Sequence index the loop restarts at (default 0); false = no loop."),
+    master: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict()
+  .describe('A complete song spec (guide topic "music").');
+
+server.registerTool(
+  "create_song",
+  {
+    title: "Create song",
+    description: `Creates a song from a demo (${SONG_PRESET_NAMES.join(", ")}) or a full spec, renders it and returns its chords by bar, part ranges, level and problems. Read guide topic "music" first.`,
+    inputSchema: {
+      name: zName,
+      preset: z.enum(SONG_PRESET_NAMES as [string, ...string[]]).optional(),
+      spec: zSongInput.optional(),
+      overwrite: z.boolean().optional(),
+      preview: z.boolean().optional().describe("Also return the piano roll."),
+    },
+  },
+  async (a) =>
+    run(async () => {
+      const name = validateName(a.name);
+      if (a.preset && a.spec) throw new Error("Give either preset or spec, not both.");
+      const spec = a.spec ?? (a.preset ? structuredClone(SONG_PRESETS[a.preset]) : null);
+      if (!spec) throw new Error(`Give a preset (${SONG_PRESET_NAMES.join(", ")}) or a spec.`);
+      return ws.withLock(name, async () => {
+        if (!a.overwrite && (await ws.exists(name))) throw new Error(`"${name}" already exists. Use edit_song, another name, or overwrite: true.`);
+        return commitSong(name, newSongDoc(spec), a.preview, "Created");
+      });
+    }),
+);
+
+server.registerTool(
+  "get_song",
+  {
+    title: "Get song",
+    description: "Returns a song's spec (JSON): instruments, patterns (one string per bar), sequence.",
+    inputSchema: { name: zName },
+    annotations: { readOnlyHint: true },
+  },
+  async (a) =>
+    run(async () => {
+      const name = validateName(a.name);
+      const doc = await ws.loadSong(name);
+      return ok(`${songHeadline(name, doc.spec, resolveSong(doc.spec))}\n${stringifySpec(doc.spec)}`);
+    }),
+);
+
+server.registerTool(
+  "edit_song",
+  {
+    title: "Edit song",
+    description:
+      'Changes a song and returns its new chords, ranges and problems. spec replaces everything; set changes dotted paths: "patterns.A.lead" (the whole line), "patterns.A.lead.2" (bar 3 when the line is an array of bars), "patterns.B" (a new pattern), "sequence", "tempo", "key", "instruments.lead.preset", "instruments.bass.transpose"; value null deletes. Invalid results are rejected and nothing is saved.',
+    inputSchema: {
+      name: zName,
+      spec: zSongInput.optional(),
+      set: z.array(z.object({ path: z.string(), value: z.unknown().describe("Any JSON value; null deletes the key.") })).optional(),
+      preview: z.boolean().optional().describe("Also return the piano roll."),
+    },
+  },
+  async (a) =>
+    run(async () => {
+      const name = validateName(a.name);
+      if (!a.spec && !a.set?.length) throw new Error("Nothing to change: give spec or set.");
+      return ws.withLock(name, async () => {
+        const doc = await ws.loadSong(name);
+        const spec = (a.spec ? structuredClone(a.spec) : structuredClone(doc.spec)) as SongSpec;
+        for (const s of a.set ?? []) setPath(spec as unknown as SfxSpec, s.path, s.value === undefined ? null : s.value);
+        doc.spec = parseSongSpec(spec);
+        return commitSong(name, doc, a.preview, "Saved");
+      });
+    }),
+);
+
 server.registerTool(
   "render_preview",
   {
@@ -271,12 +388,20 @@ server.registerTool(
       variations: z.boolean().optional(),
       from: z.number().min(0).optional(),
       to: z.number().min(0).optional(),
+      fromBar: z.number().int().min(1).optional().describe("Songs: first bar to show (1-based)."),
+      toBar: z.number().int().min(1).optional().describe("Songs: last bar to show."),
     },
     annotations: { readOnlyHint: true },
   },
   async (a) =>
     run(async () => {
       const name = validateName(a.name);
+      if (ws.kindOf(name) === "song") {
+        const sdoc = await ws.loadSong(name);
+        await ws.setFocus(name);
+        const rep = buildSongReport(sdoc.spec);
+        return ok(songSummaryText(name, sdoc.spec, rep.song, rep.render, rep.findings), [imageContent(songImage(name, sdoc.spec, a.fromBar, a.toBar))]);
+      }
       const doc = await ws.load(name);
       await ws.setFocus(name);
       const spec = doc.spec;
@@ -311,6 +436,11 @@ server.registerTool(
   async (a) =>
     run(async () => {
       const name = validateName(a.name);
+      if (ws.kindOf(name) === "song") {
+        const sdoc = await ws.loadSong(name);
+        const rep = buildSongReport(sdoc.spec);
+        return ok(`${songHeadline(name, sdoc.spec, rep.song)}\n${findingsText(rep.findings)}`);
+      }
       const doc = await ws.load(name);
       const rep = buildReport(doc.spec);
       return ok(`${headline(name, doc.spec)}\n${findingsText(rep.findings)}`);
@@ -331,7 +461,7 @@ server.registerTool(
   async (a) =>
     run(async () => {
       const name = validateName(a.name);
-      await ws.load(name);
+      ws.requireKind(name);
       const url = await ensurePlayer();
       await ws.setFocus(name, { variation: a.variation ?? 1, nonce: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}` });
       if (!url) return ok(`The player is disabled or could not start, so nothing played. Ask the user to listen to an export instead.`);
@@ -346,10 +476,10 @@ server.registerTool(
   {
     title: "Export",
     description:
-      '"wav": one mono WAV per variation (name.wav or name_1.wav, name_2.wav …). "godot-randomizer": the WAVs plus name.tres, an AudioStreamRandomizer that picks a variation on every play (res:// paths when outDir is inside a Godot project).',
+      '"wav": one mono WAV per variation (name.wav or name_1.wav, name_2.wav …); loops carry loop points. "godot-randomizer": the WAVs plus name.tres, an AudioStreamRandomizer that picks a variation on every play (res:// paths when outDir is inside a Godot project). Songs: "wav" (loop points from the loop start; Godot loops it on import) or "midi" (one track per instrument, drums on channel 10).',
     inputSchema: {
       name: zName,
-      format: z.enum(EXPORT_FORMATS),
+      format: z.enum([...EXPORT_FORMATS, "midi"]),
       outDir: z.string().optional().describe("Folder (absolute, or relative to the workspace). Default: <workspace>/exports."),
       sampleRate: z.union(SAMPLE_RATES.map((r) => z.literal(r)) as unknown as [z.ZodLiteral<44100>, z.ZodLiteral<48000>]).optional().describe("Default 44100."),
       bitDepth: z.union([z.literal(16), z.literal(24)]).optional().describe("Default 16."),
@@ -362,11 +492,18 @@ server.registerTool(
   async (a) =>
     run(async () => {
       const name = validateName(a.name);
-      const doc = await ws.load(name);
       const outDir = a.outDir ? path.resolve(ws.root, a.outDir) : ws.exportsDir;
+      if (ws.kindOf(name) === "song") {
+        if (a.format !== "wav" && a.format !== "midi") throw new Error('Songs export as "wav" or "midi".');
+        const sdoc = await ws.loadSong(name);
+        const paths = await writeExport(buildSongExport(sdoc.spec, name, { format: a.format, sampleRate: a.sampleRate, bitDepth: a.bitDepth }), outDir);
+        return ok(`Exported:\n${paths.map((p) => `- ${p}`).join("\n")}`);
+      }
+      if (a.format === "midi") throw new Error('"midi" is for songs.');
+      const doc = await ws.load(name);
       const resDir = a.format.startsWith("godot-") ? await findGodotResDir(outDir) : null;
       const files = buildExport(doc.spec, name, {
-        format: a.format,
+        format: a.format as (typeof EXPORT_FORMATS)[number],
         sampleRate: a.sampleRate,
         bitDepth: a.bitDepth,
         variations: a.variations,
@@ -399,9 +536,9 @@ server.registerTool(
       switch (a.action) {
         case "duplicate": {
           const to = validateName(a.to ?? "");
-          if (await ws.exists(to)) throw new Error(`Sound "${to}" already exists.`);
-          const doc = await ws.load(name);
-          await ws.save(to, newDoc(doc.spec));
+          if (await ws.exists(to)) throw new Error(`"${to}" already exists.`);
+          if (ws.kindOf(name) === "song") await ws.saveSong(to, newSongDoc((await ws.loadSong(name)).spec));
+          else await ws.save(to, newDoc((await ws.load(name)).spec));
           await ws.setFocus(to);
           return ok(`Duplicated "${name}" as "${to}".`);
         }
@@ -423,6 +560,12 @@ server.registerTool(
         }
         case "notes": {
           return ws.withLock(name, async () => {
+            if (ws.kindOf(name) === "song") {
+              const sdoc = await ws.loadSong(name);
+              sdoc.spec.notes = a.notes || undefined;
+              await ws.saveSong(name, sdoc);
+              return ok(`Notes of "${name}" ${a.notes ? "updated" : "cleared"}.`);
+            }
             const doc = await ws.load(name);
             doc.spec.notes = a.notes || undefined;
             await ws.save(name, doc);

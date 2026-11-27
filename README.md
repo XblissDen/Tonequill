@@ -1,8 +1,8 @@
 # Tonequill
 
-A local, open-source sound-effects studio that **Claude Code designs in**. It is the audio sibling of [Dotquill](https://github.com/XblissDen/Dotquill).
+A local, open-source sound-effects and music studio that **Claude Code designs and composes in**. It is the audio sibling of [Dotquill](https://github.com/XblissDen/Dotquill).
 
-Claude gets synthesis tools over [MCP](https://modelcontextprotocol.io): oscillators, noise, envelopes, pitch sweeps, arpeggios, FM, filters, drive, bitcrush, delay and reverb, layered into one sound with random variations. You listen in a live browser player and export game-ready files. No audio model, no GPU, no cloud: every sound is a small JSON file that Claude writes, and a deterministic synth renders.
+Claude gets synthesis tools over [MCP](https://modelcontextprotocol.io): oscillators, noise, envelopes, pitch sweeps, arpeggios, FM, filters, drive, bitcrush, delay and reverb, layered into one sound with random variations, and songs written as tracker-style patterns for those instruments. You listen in a live browser player and export game-ready files. No audio model, no GPU, no cloud: every sound and song is a small JSON file that Claude writes, and a deterministic synth renders.
 
 ![The Tonequill player: sound list, five footstep variations, waveform and spectrogram with a playhead, loudness metrics, layers with mute and solo](docs/player.jpg)
 
@@ -12,7 +12,7 @@ Claude can't hear the sounds it makes, so Tonequill gives it three substitutes, 
 
 1. **Symbols.** Notes, intervals, envelope times and sweeps are things Claude reasons about well: "a coin is B5 then E6 after 70 ms" is a precise statement.
 2. **Measurements.** Every create or edit returns the length, loudness, envelope times, the pitch path (`B5 → E6`), the band balance and any problems. Claude checks these against what it meant to make.
-3. **Pictures.** `render_preview` shows the waveform, the level in dB and a log-frequency spectrogram on one time axis, plus one lane per layer and a side-by-side view of all variations.
+3. **Pictures.** `render_preview` shows the waveform, the level in dB and a log-frequency spectrogram on one time axis, plus one lane per layer and a side-by-side view of all variations. For songs it shows a piano roll, and the text names the chord of every bar (`Am (i) · F (VI) · Dm (iv) · E (V)`).
 4. **Your ears.** The `play` tool plays the sound in your browser. Tell Claude "more punch" or "less harsh", and the guide tells it what those words mean in parameters.
 
 ![Preview as Claude sees it: an explosion with waveform, dB level, spectrogram and one lane per layer (crack, thump, rumble)](docs/preview.png)
@@ -24,6 +24,12 @@ The built-in presets are starting points that Claude then shapes: coin, powerup,
 Sounds that repeat get **variations**. Put `{"rand": [min, max]}` or `{"pick": [...]}` on any value, set `"variations": 5`, and every variation rolls its own values. Rolls are stable, so editing one value does not reshuffle the rest.
 
 ![Five footstep variations on the same time and color scale](docs/variations.png)
+
+### Music
+
+Songs are tracker-style: instruments (built-in chip, synth and keys presets, or your own sfx layers), patterns written as rows of steps (`"A4 - - - C5 - E5 -"`, chords as `"C4+E4+G4"`, drums as `"k . h . s . h ."`), and a sequence. A key works like Dotquill's palette lock: notes outside it are flagged with their bar and step. Songs loop seamlessly, with an optional intro that plays once, and export as WAV with loop points or as MIDI. Demos: an 8-bit overworld theme, a calm village, a dark dungeon and a victory jingle.
+
+![Piano roll as Claude sees it: the dungeon demo with pad chords, a bell melody, bass, drum lanes, sections, the loop start and the mix waveform](docs/song.png)
 
 ## Why Tonequill
 
@@ -94,15 +100,18 @@ Player keys: `space` play, `1`–`9` variation, `r` random (with pitch jitter), 
 
 | Tool | What it does |
 |---|---|
-| `guide` | Workflow, file format, synthesis, recipes by category, levels, variations, Godot. |
-| `list_sounds` | Sounds in the workspace. |
+| `guide` | Workflow, file format, synthesis, recipes (retro, percussion, everyday, ambience), levels, variations, music, Godot. |
+| `list_sounds` | Sounds and songs in the workspace. |
 | `create_sfx` | New sound from a preset or a full spec; returns its measurements. |
 | `get_sfx` | The spec as JSON. |
 | `edit_sfx` | Replace the spec, add/remove/move/duplicate/rename layers, or set values by path (`layers.body.freq`, `master.fx.0.mix`). Invalid results are rejected. |
-| `render_preview` | Waveform, dB level, spectrogram and timeline; `layers` lanes, `variations` grid, `from`/`to` zoom. |
+| `create_song` | New song from a demo or a full spec; returns the chords by bar, part ranges, notes outside the key and the level. |
+| `get_song` | The song spec as JSON, one string per bar. |
+| `edit_song` | Replace the song or set paths (`patterns.A.lead.2` = bar 3 of that line, `sequence`, `tempo`). Miscounted bars are rejected with the bar number. |
+| `render_preview` | Sounds: waveform, dB level, spectrogram and timeline; `layers` lanes, `variations` grid, `from`/`to` zoom. Songs: piano roll and mix, `fromBar`/`toBar`. |
 | `audit` | Problems across all variations. |
 | `play` | Plays a sound in the player: one variation, `random` or `sequence`. |
-| `export` | `wav` or `godot-randomizer`; sample rate, bit depth, subset of variations, random pitch/volume. |
+| `export` | `wav` or `godot-randomizer`; sample rate, bit depth, subset of variations, random pitch/volume. Songs: `wav` (loop points) or `midi`. |
 | `manage_sound` | Duplicate, rename, delete (to trash), undo, notes. |
 | `analyze_wav` | Measures and previews any WAV file. |
 | `open_player` | Opens the player in the browser. |
@@ -127,7 +136,28 @@ Player keys: `space` play, `1`–`9` variation, `r` random (with pitch jitter), 
 }
 ```
 
-Times are in seconds, frequencies in Hz or note names, gains in dB. Any value can be a constant, breakpoints `[[t, v], [t, v, curve], …]`, or a random range per variation. `guide` topic `format` has the full reference.
+Times are in seconds, frequencies in Hz or note names, gains in dB. Any value can be a constant, breakpoints `[[t, v], [t, v, curve], …]`, a random range per variation, or a smooth random `wander`. `guide` topic `format` has the full reference.
+
+A song (`*.song.json`, guide topic `music`):
+
+```json
+{
+  "tonequill": 1,
+  "kind": "song",
+  "tempo": 140,
+  "key": "C major",
+  "instruments": { "lead": {"preset": "chip-lead"}, "bass": {"preset": "chip-bass"}, "drums": {"preset": "chip-kit"} },
+  "patterns": {
+    "A": {
+      "lead": ["E5 - G5 - C6 - - - B5 - G5 - E5 - - -", "A5 - - - G5 - E5 - C5 - - - E5 - - -"],
+      "bass": ["C3 - . C3 G2 - . G2 C3 - . C3 G2 - C3 -", "A2 - . A2 E2 - . E2 A2 - . A2 E2 - A2 -"],
+      "drums": ["k . h . s . h . k . k . s . h h", "k . h . s . h . k . s s s! . s s"]
+    }
+  },
+  "sequence": ["A", "A"],
+  "loop": 0
+}
+```
 
 ## Godot
 
@@ -137,6 +167,7 @@ Times are in seconds, frequencies in Hz or note names, gains in dB. Any value ca
 - Sounds are mono, so positional players can place them in 2D/3D.
 - Re-exporting keeps the `.tres` uid, so scenes that use it stay linked.
 - Loops (fire, rain, wind…) export with loop points in the WAV; Godot's default import (Loop Mode "Detect From WAV") loops them.
+- Songs export the same way, with the loop starting after the intro: put the WAV on an `AudioStreamPlayer` (bus "Music") and it plays the intro once, then loops.
 
 Other engines: export `wav` and pick a random file on each play.
 
@@ -145,6 +176,7 @@ Other engines: export `wav` and pick a random file on each play.
 ```
 tonequill-audio/            workspace (TONEQUILL_DIR)
   coin.sfx.json             one sound; folders allowed: ui/click.sfx.json
+  theme.song.json           one song
   exports/                  default export folder
   .tonequill/               history (undo), trash, player focus; git-ignored automatically
 ```
@@ -166,7 +198,7 @@ npm run smoke       # drives the real MCP server through an MCP client; writes p
 npm run docs        # renders the README images in docs/
 ```
 
-Roadmap ideas: OGG export, music in a tracker-style text format with chip instruments, adaptive music (intensity layers and transitions as Godot `AudioStreamInteractive`/`AudioStreamSynchronized`), sharing palettes of instruments across a sound set.
+Roadmap ideas: OGG export, adaptive music (intensity layers and transitions as Godot `AudioStreamInteractive`/`AudioStreamSynchronized`), sharing palettes of instruments across a sound set.
 
 ## Credits
 

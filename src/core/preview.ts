@@ -6,14 +6,14 @@ import { loudnessMax, rmsEnvelope, spectrumAt } from "./analysis.ts";
 import { Bitmap, type RGB } from "./bitmap.ts";
 import { gainToDb } from "./notes.ts";
 
-const BG: RGB = [16, 17, 22];
-const PANEL: RGB = [24, 26, 33];
-const GRID: RGB = [62, 66, 82];
-const TEXT: RGB = [214, 218, 230];
-const MUTED: RGB = [128, 134, 152];
-const WAVE: RGB = [112, 192, 255];
+export const BG: RGB = [16, 17, 22];
+export const PANEL: RGB = [24, 26, 33];
+export const GRID: RGB = [62, 66, 82];
+export const TEXT: RGB = [214, 218, 230];
+export const MUTED: RGB = [128, 134, 152];
+export const WAVE: RGB = [112, 192, 255];
 const LEVEL: RGB = [255, 196, 87];
-const LANES: RGB[] = [
+export const LANES: RGB[] = [
   [112, 192, 255],
   [255, 140, 90],
   [120, 220, 140],
@@ -43,7 +43,7 @@ function colormap(v: number): RGB {
   return [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
 }
 
-interface View {
+export interface View {
   samples: Float32Array;
   sr: number;
   /** Visible window in seconds. */
@@ -51,7 +51,7 @@ interface View {
   t1: number;
 }
 
-function drawWave(b: Bitmap, x: number, y: number, w: number, h: number, v: View, color: RGB, gain = 1): void {
+export function drawWave(b: Bitmap, x: number, y: number, w: number, h: number, v: View, color: RGB, gain = 1): void {
   b.fillRect(x, y, w, h, PANEL);
   const mid = y + h / 2;
   b.hline(x, x + w - 1, Math.round(mid), GRID, 0.6);

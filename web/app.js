@@ -92,11 +92,15 @@ function stopAll() {
   markPlaying(null);
 }
 
-function startBuffer(buf, { when = 0, rate = 1, offset = 0, track = true, variation, loop = false } = {}) {
+function startBuffer(buf, { when = 0, rate = 1, offset = 0, track = true, variation, loop = false, loopStart = 0 } = {}) {
   const c = audio();
   const src = c.createBufferSource();
   src.buffer = buf;
-  src.loop = loop; // seamless: loop sounds are rendered exactly one cycle long
+  src.loop = loop; // seamless: loops are rendered exactly one cycle long (songs: from loopStart to the end)
+  if (loop && loopStart > 0) {
+    src.loopStart = loopStart;
+    src.loopEnd = buf.duration;
+  }
   src.playbackRate.value = rate;
   src.connect(out);
   const at = c.currentTime + when;
@@ -104,7 +108,7 @@ function startBuffer(buf, { when = 0, rate = 1, offset = 0, track = true, variat
   active.add(src);
   src.onended = () => active.delete(src);
   if (track) {
-    head = { start: at, duration: buf.duration / rate, offset: offset / rate, total: buf.duration / rate, variation, loop };
+    head = { start: at, duration: buf.duration / rate, offset: offset / rate, total: buf.duration / rate, variation, loop, loopStart: loopStart / rate };
     $("playhead").hidden = false;
     requestAnimationFrame(tick);
   }
@@ -114,7 +118,7 @@ function startBuffer(buf, { when = 0, rate = 1, offset = 0, track = true, variat
 function tick() {
   if (!head || !ctx) return;
   let t = ctx.currentTime - head.start + head.offset;
-  if (head.loop) t = Math.max(0, t) % head.total;
+  if (head.loop && t > head.total) t = head.loopStart + ((t - head.loopStart) % (head.total - head.loopStart));
   if (t > head.total) {
     $("playhead").hidden = true;
     head = null;
@@ -139,7 +143,7 @@ async function play(v = state.variation, offset = 0) {
   try {
     const buf = await getBuffer(v);
     const loop = !!state.info.loop;
-    const { duration } = startBuffer(buf, { offset, variation: v, loop });
+    const { duration } = startBuffer(buf, { offset, variation: v, loop, loopStart: state.info.loopStart ?? 0 });
     markPlaying(v);
     if (!loop) scheduleLoop(duration, () => play(v));
   } catch (e) {
@@ -229,7 +233,7 @@ function renderList() {
     name.textContent = s.name;
     const meta = document.createElement("span");
     meta.className = "meta";
-    meta.textContent = s.error ? "error" : `${s.category ?? "other"}${s.loop ? " ∞" : ""}${s.variations > 1 ? ` ×${s.variations}` : ""}`;
+    meta.textContent = s.error ? "error" : s.kind === "song" ? `♪ ${s.tempo ?? ""}${s.loop ? " ∞" : ""}` : `${s.category ?? "other"}${s.loop ? " ∞" : ""}${s.variations > 1 ? ` ×${s.variations}` : ""}`;
     li.append(name, meta);
     li.title = s.notes ?? "";
     li.onclick = () => {
@@ -282,6 +286,17 @@ function renderSound() {
   }
   $("category").textContent = info.category;
   $("notes").textContent = info.notes;
+  const song = info.kind === "song";
+  $("sfxControls").hidden = song;
+  $("strip").classList.toggle("song", song);
+  $("layersTitle").textContent = song ? "Instruments" : "Layers";
+  $("layersHint").textContent = song
+    ? "M mutes and S solos an instrument for listening; the level stays as in the full mix."
+    : "M mutes and S solos a layer for listening; the level stays as in the full mix.";
+  $("harmonyPanel").hidden = !song;
+  $("harmony").textContent = song ? info.harmony : "";
+  $("exportGodot").hidden = song;
+  $("exportMidi").hidden = !song;
 
   const vars = $("vars");
   vars.textContent = "";
@@ -303,13 +318,18 @@ function renderSound() {
   const r = info.renders[state.variation - 1] ?? info.renders[0];
   $("axisEnd").textContent = fmt.ms(r.duration);
   const t = info.target;
+  const songMetrics = info.kind === "song"
+    ? metric("Tempo", `${info.tempo} BPM`) + metric("Key", esc(info.key ?? "—")) + metric("Bars", String(info.bars)) +
+      metric("Loop", info.loopStart === null ? "no" : `from ${fmt.ms(info.loopStart)}`)
+    : "";
   $("metrics").innerHTML =
+    songMetrics +
     metric("Length", fmt.ms(r.duration)) +
     metric("Loudness", fmt.db(r.loudness, "LUFS"), r.shortfallDb > 0.5 ? "warn" : "") +
     metric("Target", t.mode === "loudness" ? `${t.target} LUFS` : t.mode) +
     metric("Peak", fmt.db(r.peakDb, "dBFS")) +
     metric("Gain", `${r.gainDb >= 0 ? "+" : ""}${r.gainDb.toFixed(1)} dB`) +
-    metric("Pitch", r.pitch.length ? esc(r.pitch.join(" → ")) : "noise");
+    (info.kind === "song" ? "" : metric("Pitch", r.pitch.length ? esc(r.pitch.join(" → ")) : "noise"));
 
   const table = $("layers");
   table.textContent = "";
@@ -507,6 +527,7 @@ $("save").onclick = save;
 $("undo").onclick = undo;
 $("exportWav").onclick = () => exportAs("wav");
 $("exportGodot").onclick = () => exportAs("godot-randomizer");
+$("exportMidi").onclick = () => exportAs("midi");
 $("search").oninput = renderList;
 $("unlock").onclick = unlock;
 $("volume").oninput = () => {

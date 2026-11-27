@@ -210,7 +210,61 @@ export format "godot-randomizer" writes the WAV variations plus <name>.tres, an 
 - Sounds are mono, so 2D/3D players can position them.
 - Re-exporting keeps the .tres uid, so scenes that use it stay linked.
 - Loops ("loop": true) carry loop points in the WAV ("smpl" chunk); Godot's default import (Loop Mode "Detect From WAV") loops them.
-Other engines: export "wav" (one file per variation: name_1.wav, name_2.wav, …) and pick one at random on play.`,
+- Songs: export "wav"; the loop points run from the loop start to the end, so an intro plays once and the rest loops. Put it on an AudioStreamPlayer (bus "Music"), autoplay.
+Other engines: export "wav" (one file per variation: name_1.wav, name_2.wav, …) and pick one at random on play; songs also export "midi" for a DAW.`,
+
+  music: `# Music (songs)
+Songs are *.song.json: instruments, patterns written as rows of steps (like a tracker), and a sequence. create_song (a demo: chip-adventure, village, dungeon, victory; or a spec), edit_song, get_song; render_preview shows the piano roll; export "wav" (with loop points) or "midi".
+
+Workflow for game music:
+1. Brief: where it plays (title, overworld, town, dungeon, battle, boss, shop, victory or game-over jingle), how long players stay there, mood, style (chiptune: chip-* instruments; synth; soft keys and pads).
+2. Pick tempo, key and progression from the mood table below.
+3. Harmony first: one chord per bar (or two). Bass on roots and fifths. Check "Harmony by bar" in the summary: it must read as you meant (F (I) · Dm (vi) · Bb (IV) · C (V)).
+4. Melody over it: a 1–2 bar motif, repeated with variation (same rhythm with new notes, or a question and an answer). Chord tones on strong steps (1, 5, 9, 13 of a 16-step bar), passing notes between; mostly steps, a few leaps; about an octave and a half of range; leave breaths (rests).
+5. Drums: the groove, a fill in the last bar of each 4 or 8.
+6. Arrange: A (theme) · A or A' · B (contrast: other chords or register, thinner or busier) · A. Optional intro before the loop (loop = index after it). The last bar leads back into the loop start (end on V, or a pickup).
+7. Check the summary (chords, ranges, notes outside the key, level), render_preview, audit, play, and ask the user.
+
+Format:
+{ "tempo": 120, "key": "A minor", "beats": 4, "steps": 4,
+  "instruments": { "lead": {"preset": "chip-lead"}, "bass": {"preset": "chip-bass"}, "drums": {"preset": "chip-kit"} },
+  "patterns": { "A": { "lead": ["A4 - - - C5 - E5 - D5 - C5 - B4 - - -", "…3 more bars"], "bass": ["A2 - . A2 E2 - . E2 A2 - . A2 E2 - A2 -", "…"], "drums": ["k . h . s . h . k . k . s . h h", "…"] } },
+  "sequence": ["A", "A", "B", "A"], "loop": 0 }
+- A bar has beats × steps tokens: 16 by default (sixteenth notes; 4 steps = 1 beat). Write each line as an array with one string per bar (or bars split by "|"). Miscounted bars are rejected with the bar number; every line in a pattern needs the same number of bars.
+- Melodic tokens: a note "C4" (middle C; "F#5", "Bb3"), a chord "C4+E4+G4", "-" holds the previous note (C4 - - - = one beat), "." rest. Drums: kit keys (k kick, s snare, h closed hat, o open hat, c crash), "k+h" together, "." rest. Suffix "!" accent (+4 dB), "?" soft (-8 dB, ghost notes, gentle hats).
+- An instrument missing from a pattern is silent there. A "-" at the start of a pattern continues the note from the previous one.
+- instruments: {"preset": …}, or {"layers": [sfx layers designed at C4]}, or {"drums": {"k": {"recipe": "kick"}, "h": {"recipe": "hihat-closed", "gain": -10}, …}}, plus transpose (semitones), gain (dB), fx (channel effects: delay, reverb, lowpass…), poly (notes ring over each other).
+- key: notes outside it are flagged (with bar and step); "C chromatic" turns the check off. master: fx on everything, level target (default -18 LUFS over 3 s), pitch (transposes all melodic parts).
+- loop: the sequence index where the loop restarts: 0 (default) loops everything, 1 after a one-pattern intro, false for jingles. Ringing past the end is folded into the loop start, as a real repeat would.
+- edit_song set paths: "patterns.A.lead.2" replaces bar 3 of that line, "patterns.B" adds a pattern, "sequence", "tempo", "instruments.bass.transpose".
+
+Instruments:
+- Chip: chip-lead (25% pulse, delayed vibrato), chip-square (hollow, harmony), chip-arp (thin, fast arpeggios), chip-bass (NES triangle), chip-kit (noise drums).
+- Synth and keys: saw-lead, synth-bass, sub-bass, soft-pad (slow chords), pluck, fm-bell, fm-epiano, organ, synth-kit (drums from the percussion recipes).
+- Write notes where they should sound: bass C2–C3, chip leads C5–C6, keys and plucks C4–C5, pads C3–C5. Below E1 is inaudible on small speakers; transpose moves a whole part.
+
+Mood → tempo · key · progression · texture:
+- Heroic overworld: 120–150 · major · I–V–vi–IV, I–IV–V–I · bright lead, driving bass, full drums.
+- Town, menu, cozy: 80–100 · major or lydian · I–vi–IV–V, I–IV–I–V · plucks, keys, soft hats; swing 0.25 for a shop.
+- Cave, dungeon, mystery: 70–95 · minor, dorian or harmonic minor · i–VI–iv–V, i–VII–VI–VII · pads, sparse bells, heartbeat kick.
+- Stealth, tension: 90–120 · minor or phrygian · a one-note bass ostinato, i–bII · few notes, lots of space.
+- Battle: 140–180 · minor · i–VI–III–VII, i–VII–VI–V (harmonic minor) · eighth-note bass, snare on 2 and 4, busy lead.
+- Boss: 150–180 · harmonic minor or phrygian · chromatic bass steps, i–bII · heavy, accents.
+- Sad, game over: 60–80 · minor · i–iv–i–V · slow, no drums; as a jingle: 2–4 bars, loop false.
+- Victory fanfare: 120–140 · major · I–IV–V–I with a rising arpeggio · 1–4 bars, loop false, end on the tonic.
+- Space, wonder: 80–110 · lydian (raised 4th) · I–II · pads, fm-bell, long notes.
+
+Chiptune craft (3–4 parts like the NES):
+- Arpeggios fake chords on one channel: cycle the chord tones every step ("C5 E5 G5 C6 C5 E5 G5 C6 …") on chip-arp.
+- Echo: copy the lead to a chip-square line 3 steps later and quieter (gain -8), or give the lead a delay fx (time = 3 steps).
+- Bass: roots on the beat, octave jumps (A2 A3 A2 A3) for drive; triangle bass.
+- Drums: kick on steps 1 and 9, snare on 5 and 13, hats on every other step; a fill (snare rolls, "s s s!") at the end of a phrase.
+
+Loops for games: 16–32 bars (30–90 s) so the repeat is not tiresome; no final cadence or fade at the end; keep tails short. The audit flags a click at the loop point and very short loops.
+
+Reading the results: the summary gives "Harmony by bar" (chord names and roman numerals in the key; "G7 → C" when the chord changes mid-bar), "Parts" (range and notes per beat), notes outside the key with their bar and step, and the level. render_preview: the piano roll (one color per instrument, drum hits per kit key, soft hits grey, darker rows outside the key, sections and the loop start on top) and the mix waveform; fromBar/toBar zoom in.
+
+Cheat sheet: C major chords I C, ii Dm, iii Em, IV F, V G, vi Am, vii° Bdim. A minor: i Am, ii° Bdim, III C, iv Dm, v Em (V E with G# in harmonic minor), VI F, VII G. Intervals in semitones: 3 minor third, 4 major third, 5 fourth, 7 fifth, 12 octave.`,
 };
 
 export const GUIDE_TOPICS = Object.keys(GUIDE);

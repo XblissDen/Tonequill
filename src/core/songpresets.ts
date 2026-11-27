@@ -1,0 +1,136 @@
+/** Demo songs: starting points Claude can create and then rewrite, one per common game mood. */
+import type { SongSpec } from "./song.ts";
+
+export const SONG_PRESETS: Record<string, SongSpec> = {
+  "chip-adventure": {
+    notes: "Upbeat 8-bit overworld loop: I–vi–IV–V in C major, pulse lead, triangle bass, noise drums.",
+    tempo: 140,
+    key: "C major",
+    instruments: {
+      lead: { preset: "chip-lead" },
+      bass: { preset: "chip-bass" },
+      drums: { preset: "chip-kit" },
+    },
+    patterns: {
+      A: {
+        lead: [
+          "E5 - G5 - C6 - - - B5 - G5 - E5 - - -",
+          "A5 - - - G5 - E5 - C5 - - - E5 - - -",
+          "F5 - A5 - C6 - A5 - G5 - F5 - E5 - D5 -",
+          "D5 - - - B4 - D5 - G5 - - - - - . .",
+        ],
+        bass: [
+          "C3 - . C3 G2 - . G2 C3 - . C3 G2 - C3 -",
+          "A2 - . A2 E2 - . E2 A2 - . A2 E2 - A2 -",
+          "F2 - . F2 C3 - . C3 F2 - . F2 C3 - F2 -",
+          "G2 - . G2 D3 - . D3 G2 - . G2 D3 - B2 -",
+        ],
+        drums: [
+          "k . h . s . h . k . k . s . h h",
+          "k . h . s . h . k . k . s . h h",
+          "k . h . s . h . k . k . s . h h",
+          "k . h . s . h . k . s s s! . s s",
+        ],
+      },
+    },
+    sequence: ["A", "A"],
+  },
+
+  village: {
+    notes: "Calm village / menu loop in F major: I–vi–IV–V with electric-piano chords, a plucked melody, soft percussion.",
+    tempo: 92,
+    key: "F major",
+    instruments: {
+      keys: { preset: "fm-epiano", gain: -4 },
+      melody: { preset: "pluck", fx: [{ type: "delay", time: 0.49, feedback: 0.25, mix: 0.18 }] },
+      bass: { preset: "sub-bass", gain: -2 },
+      perc: { preset: "synth-kit", gain: 2 },
+    },
+    patterns: {
+      A: {
+        keys: [
+          "F4+A4+C5 - - - - - - - F4+A4+C5 - - - - - - -",
+          "D4+F4+A4 - - - - - - - D4+F4+A4 - - - - - - -",
+          "D4+F4+Bb4 - - - - - - - D4+F4+Bb4 - - - - - - -",
+          "C4+E4+G4 - - - - - - - E4+G4+C5 - - - - - - -",
+        ],
+        melody: [
+          "C5 - - - A4 - C5 - F5 - - - E5 - C5 -",
+          "D5 - - - - - . . A4 - D5 - F5 - E5 -",
+          "D5 - - - Bb4 - - - F4 - - - Bb4 - D5 -",
+          "C5 - - - - - - - E5 - G5 - E5 - C5 -",
+        ],
+        bass: ["F2 - - - - - - - C3 - - - - - - -", "D2 - - - - - - - A2 - - - - - - -", "Bb1 - - - - - - - F2 - - - - - - -", "C2 - - - - - - - G2 - - - - - - -"],
+        perc: ["k? . h? . . . h? . k? . h? . . . h? .", "k? . h? . . . h? . k? . h? . . . h? .", "k? . h? . . . h? . k? . h? . . . h? .", "k? . h? . . . h? . k? . h? . h? . h? h?"],
+      },
+      B: {
+        keys: [
+          "F4+A4+C5 - - - - - - - F4+A4+C5 - - - - - - -",
+          "D4+F4+A4 - - - - - - - D4+F4+A4 - - - - - - -",
+          "D4+F4+Bb4 - - - - - - - D4+F4+Bb4 - - - - - - -",
+          "C4+E4+G4 - - - - - - - E4+G4+C5 - - - - - - -",
+        ],
+        melody: [
+          "F5 - - - E5 - F5 - A5 - - - G5 - F5 -",
+          "D5 - - - F5 - A5 - G5 - - - F5 - E5 -",
+          "D5 - - - F5 - Bb5 - A5 - G5 - F5 - D5 -",
+          "E5 - - - - - G5 - C5 - - - - - . .",
+        ],
+        bass: ["F2 - - - - - - - C3 - - - - - - -", "D2 - - - - - - - A2 - - - - - - -", "Bb1 - - - - - - - F2 - - - - - - -", "C2 - - - - - - - G2 - - - - - - -"],
+        perc: ["k? . h? . . . h? . k? . h? . . . h? .", "k? . h? . . . h? . k? . h? . . . h? .", "k? . h? . . . h? . k? . h? . . . h? .", "k? . h? . . . h? . k? . h? . h? . h? h?"],
+      },
+    },
+    sequence: ["A", "B", "A", "B"],
+  },
+
+  dungeon: {
+    notes: "Dark dungeon loop in A harmonic minor: i–VI–iv–V (Am F Dm E) with a slow pad, a sparse bell melody and a heartbeat kick.",
+    tempo: 84,
+    key: "A harmonic-minor",
+    instruments: {
+      pad: { preset: "soft-pad" },
+      bell: { preset: "fm-bell", fx: [{ type: "reverb", size: 0.8, damp: 0.4, mix: 0.35 }] },
+      bass: { preset: "sub-bass", gain: -3 },
+      drums: { preset: "synth-kit", gain: -1 },
+    },
+    patterns: {
+      A: {
+        pad: ["A3+C4+E4 - - - - - - - - - - - - - - -", "F3+A3+C4 - - - - - - - - - - - - - - -", "D3+F3+A3 - - - - - - - - - - - - - - -", "E3+G#3+B3 - - - - - - - - - - - - - - -"],
+        bell: ["E5 - - - . . . . C5 - - - B4 - . .", "A4 - - - - - - - . . . . C5 - D5 -", "F5 - - - E5 - - - D5 - - - . . . .", "E5 - - - - - - - G#4 - - - B4 - D5 -"],
+        bass: ["A2 - - - - - - - A2 - - - - - - -", "F2 - - - - - - - F2 - - - - - - -", "D2 - - - - - - - D2 - - - - - - -", "E2 - - - - - - - E2 - - - - - - -"],
+        drums: ["k . . k? . . . . k . . k? . . . .", "k . . k? . . . . k . . k? . . . .", "k . . k? . . . . k . . k? . . . .", "k . . k? . . . . k . . k? . h? h? h?"],
+      },
+      B: {
+        pad: ["A3+C4+E4 - - - - - - - - - - - - - - -", "F3+A3+C4 - - - - - - - - - - - - - - -", "D3+F3+A3 - - - - - - - - - - - - - - -", "E3+G#3+B3 - - - - - - - - - - - - - - -"],
+        bell: ["A5 - - - - - - - E5 - - - C5 - - -", "C5 - - - - - - - A4 - - - F4 - - -", "D5 - - - F5 - - - A5 - - - F5 - - -", "E5 - - - - - - - - - - - . . . ."],
+        bass: ["A2 - - - - - - - A2 - - - - - - -", "F2 - - - - - - - F2 - - - - - - -", "D2 - - - - - - - D2 - - - - - - -", "E2 - - - - - - - E2 - - - - - - -"],
+        drums: ["k . . k? . . . . k . . k? . . . .", "k . . k? . . . . k . . k? . . . .", "k . . k? . . . . k . . k? . . . .", "c? . . k? . . . . k . . k? . h? h? h?"],
+      },
+    },
+    sequence: ["A", "B", "A", "B"],
+  },
+
+  victory: {
+    notes: "Victory jingle (no loop): a rising C major fanfare that lands on the tonic.",
+    tempo: 132,
+    key: "C major",
+    loop: false,
+    instruments: {
+      lead: { preset: "chip-lead" },
+      harmony: { preset: "chip-square", gain: -6 },
+      bass: { preset: "chip-bass" },
+      drums: { preset: "chip-kit" },
+    },
+    patterns: {
+      A: {
+        lead: ["C5 . E5 . G5 . C6 - - - G5 - C6 - - -", "D6 - - - B5 - - - C6 - - - - - - -"],
+        harmony: ["E4 . G4 . C5 . E5 - - - D5 - E5 - - -", "F5 - - - D5 - - - E5 - - - - - - -"],
+        bass: ["C3 - - - - - - - E2 - - - G2 - - -", "G2 - - - G2 - - - C3 - - - - - - -"],
+        drums: ["k . . . s . . . k . k . s . s s", "k . . . s . . . c! . . . . . . ."],
+      },
+    },
+    sequence: ["A"],
+  },
+};
+
+export const SONG_PRESET_NAMES = Object.keys(SONG_PRESETS);

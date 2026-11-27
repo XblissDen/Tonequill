@@ -28,6 +28,12 @@ export function freqToMidi(f: number): number {
   return 69 + 12 * Math.log2(f / 440);
 }
 
+/** 61 → "C#4". */
+export function midiToName(m: number): string {
+  const r = Math.round(m);
+  return `${NAMES[((r % 12) + 12) % 12]}${Math.floor(r / 12) - 1}`;
+}
+
 /** 1000 → "B5+17c"; cents omitted when within ±5. */
 export function freqToNote(f: number): string {
   if (!(f > 0)) return "?";

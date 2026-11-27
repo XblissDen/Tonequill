@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { analyze, loudnessMax, spectrumAt } from "../src/core/analysis.ts";
 import { audit } from "../src/core/audit.ts";
 import { applyLayerOp, setPath } from "../src/core/edit.ts";
-import { buildExport } from "../src/core/export.ts";
+import { buildExport, buildSongExport } from "../src/core/export.ts";
 import { freqToNote, noteToFreq } from "../src/core/notes.ts";
 import { GUIDE } from "../src/core/guide.ts";
 import { PRESETS } from "../src/core/presets.ts";
@@ -12,6 +12,15 @@ import { buildReport } from "../src/core/report.ts";
 import { docFromJSON, docToJSON, newDoc, parseSpec, resolveSfx, roll, stringifySpec, type SfxSpec } from "../src/core/sfx.ts";
 import { envelope, render, renderSpec, repeatTimes } from "../src/core/synth.ts";
 import { decodeWav, encodeWav } from "../src/core/wav.ts";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { newSongDoc, parseSongSpec, resolveSong } from "../src/core/song.ts";
+import { SONG_PRESETS } from "../src/core/songpresets.ts";
+import { buildSongReport, harmonyText } from "../src/core/songreport.ts";
+import { renderSongSpec } from "../src/core/songsynth.ts";
+import { inKey, noteName, parseKey } from "../src/core/theory.ts";
+import { Workspace } from "../src/core/store.ts";
 
 const close = (a: number, b: number, tol: number, msg?: string) => assert.ok(Math.abs(a - b) <= tol, msg ?? `${a} is not within ${tol} of ${b}`);
 
@@ -298,4 +307,120 @@ test("loops are exactly one cycle long, seamless, and carry WAV loop points", ()
 test("audit catches a loop point that jumps", () => {
   const spec = parseSpec({ loop: { crossfade: 0.005 }, layers: [{ wave: "sine", freq: 100, length: 1, gain: [[0, -30], [1, 0]] }] });
   assert.match(buildReport(spec).findings.map((f) => f.text).join("\n"), /loop point/);
+});
+
+// ---------- songs ----------
+
+const tinySong = (over: Record<string, unknown> = {}) => ({
+  tempo: 120,
+  key: "C major",
+  instruments: { lead: { preset: "chip-lead" }, drums: { preset: "chip-kit" } },
+  patterns: {
+    A: { lead: ["C5 - - - E5 - G5 - . . C6 - - - - -"], drums: ["k . h . s . h . k . h . s . h ."] },
+    B: { lead: ["- - - - D5 - . . B4 - - - G4 - - -"] },
+  },
+  sequence: ["A", "B"],
+  ...over,
+});
+
+test("song parsing: timing, holds, ties across patterns, swing", () => {
+  const song = resolveSong(parseSongSpec(tinySong()));
+  close(song.stepTime, 0.125, 1e-12);
+  const lead = song.events.filter((e) => e.channel === "lead");
+  assert.deepEqual(
+    lead.map((e) => [noteName(e.midis[0], song.key), e.step, e.steps]),
+    [["C5", 0, 4], ["E5", 4, 2], ["G5", 6, 2], ["C6", 10, 10], ["D5", 20, 2], ["B4", 24, 4], ["G4", 28, 4]],
+  );
+  assert.equal(song.bars, 2);
+  close(song.duration, 4, 1e-9);
+  assert.equal(song.events.filter((e) => e.channel === "drums").length, 8, "drums only play in A");
+  // Swing delays every second (odd) step by a fraction of a step; even steps stay on the grid.
+  const swung = resolveSong(
+    parseSongSpec(tinySong({ swing: 0.3, patterns: { A: { lead: [". C5 E5 - . . . . . . . . . . . ."] } }, sequence: ["A"] })),
+  );
+  const [c5, e5] = swung.events;
+  close(c5.time, 1.3 * 0.125, 1e-9);
+  close(e5.time, 2 * 0.125, 1e-9);
+});
+
+test("song errors point at the bar and step", () => {
+  const bad = (over: Record<string, unknown>) => () => parseSongSpec(tinySong(over));
+  assert.throws(bad({ patterns: { A: { lead: ["C5 - - - E5 - G5 - . . C6 - - - -"] } } }), /patterns\.A\.lead: bar 1 has 15 steps; a bar has 16/);
+  assert.throws(bad({ patterns: { A: { lead: ["H5 - - - E5 - G5 - . . C6 - - - - -"] } } }), /bar 1 step 1: "H5" is not a note/);
+  assert.throws(bad({ patterns: { A: { drums: ["k . x . s . h . k . h . s . h ."] } } }), /"x" is not in this kit/);
+  assert.throws(bad({ patterns: { A: { lead: ["C5 - - - E5 - G5 - . . C6 - - - - -", "C5 - - - E5 - G5 - . . C6 - - - - -"], drums: ["k . h . s . h . k . h . s . h ."] } } }), /every line in a pattern needs the same length/);
+  assert.throws(bad({ sequence: ["A", "Z"] }), /sequence\.1: no pattern "Z"/);
+  assert.throws(bad({ key: "C majr" }), /is not a key/);
+  assert.throws(bad({ instruments: { lead: { preset: "kazoo" } } }), /no instrument preset "kazoo"/);
+  assert.throws(bad({ loop: 5 }), /loop must be 0…1/);
+});
+
+test("keys spell notes the way the key does", () => {
+  assert.equal(noteName(70, parseKey("F major")), "Bb4");
+  assert.equal(noteName(70, parseKey("E major")), "A#4");
+  assert.equal(noteName(63, parseKey("C minor")), "Eb4");
+  assert.deepEqual(parseKey("Bb mixolydian").pcs, [10, 0, 2, 3, 5, 7, 8]);
+  assert.ok(inKey(parseKey("A harmonic-minor"), 68), "G# is in A harmonic minor");
+});
+
+test("demo songs: expected harmony, no audit errors or warnings", () => {
+  const expect: Record<string, string> = {
+    "chip-adventure": "C (I) · Am (vi) · F (IV) · G (V)",
+    village: "F (I) · Dm (vi) · Bb (IV) · C (V)",
+    dungeon: "Am (i) · F (VI) · Dm (iv) · E (V)",
+    victory: "C (I) · G7 → C (V7 → I)",
+  };
+  for (const [name, spec] of Object.entries(SONG_PRESETS)) {
+    const rep = buildSongReport(parseSongSpec(structuredClone(spec)));
+    assert.ok(harmonyText(rep.song).includes(expect[name]), `${name}: ${harmonyText(rep.song)}`);
+    const bad = rep.findings.filter((f) => f.level !== "info");
+    assert.deepEqual(bad, [], `${name}: ${bad.map((f) => f.text).join("; ")}`);
+    close(rep.render.loudness, -18, 0.3);
+  }
+});
+
+test("looping songs render exactly to their end and carry the loop start", () => {
+  const spec = parseSongSpec(tinySong({ loop: 1 }));
+  const r = renderSongSpec(spec);
+  assert.equal(r.samples.length, Math.round(4 * 44100));
+  close(r.loopStart!, 2, 1e-9);
+  const wav = decodeWav(buildSongExport(spec, "t", { format: "wav" })[0].data);
+  assert.deepEqual(wav.loop, { start: 2 * 44100, end: 4 * 44100 - 1 });
+  const jingle = renderSongSpec(parseSongSpec(tinySong({ loop: false })));
+  assert.equal(jingle.loopStart, null);
+  const muted = renderSongSpec(spec, { mute: ["drums"] });
+  assert.equal(muted.gainDb, r.gainDb, "muting keeps the full-mix level");
+});
+
+test("MIDI export: a track per instrument, every note on and off", () => {
+  const spec = parseSongSpec(tinySong());
+  const mid = buildSongExport(spec, "t", { format: "midi" })[0].data;
+  assert.equal(mid.toString("ascii", 0, 4), "MThd");
+  assert.equal(mid.readUInt16BE(10), 3, "tempo track + 2 instruments");
+  let on = 0;
+  let off = 0;
+  for (let i = 14; i < mid.length - 2; i++) {
+    if ((mid[i] & 0xf0) === 0x90 && mid[i + 2] > 0 && mid[i + 1] < 128) on++;
+    if ((mid[i] & 0xf0) === 0x80 && mid[i + 2] === 0 && mid[i + 1] < 128) off++;
+  }
+  assert.ok(on >= 15 && off >= 15, `on ${on} off ${off}`);
+});
+
+test("workspace keeps songs and sounds apart", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "tonequill-test-"));
+  const ws = new Workspace(dir);
+  await ws.saveSong("music/theme", newSongDoc(tinySong()));
+  await ws.save("music/click", newDoc(structuredClone(PRESETS["ui-click"])));
+  assert.equal(ws.kindOf("music/theme"), "song");
+  assert.equal(ws.kindOf("music/click"), "sfx");
+  await assert.rejects(ws.saveSong("music/click", newSongDoc(tinySong())), /already a sound effect/);
+  await assert.rejects(ws.load("music/theme"), /is a song/);
+  const list = await ws.list();
+  assert.deepEqual(list.map((s) => [s.name, s.kind]), [["music/click", "sfx"], ["music/theme", "song"]]);
+  const doc = await ws.loadSong("music/theme");
+  doc.spec.tempo = 90;
+  await ws.saveSong("music/theme", doc);
+  assert.ok(await ws.undo("music/theme"));
+  assert.equal((await ws.loadSong("music/theme")).spec.tempo, 120);
+  await rm(dir, { recursive: true, force: true });
 });

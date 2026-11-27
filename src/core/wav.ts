@@ -7,7 +7,7 @@ export type BitDepth = 16 | 24;
  * Mono PCM WAV. 16-bit output gets TPDF dither (deterministic). With loop, a "smpl" chunk marks the whole
  * file as a forward loop; engines such as Godot (Loop Mode "Detect From WAV") pick it up on import.
  */
-export function encodeWav(samples: Float32Array, sampleRate: number, bits: BitDepth = 16, opts: { loop?: boolean } = {}): Buffer {
+export function encodeWav(samples: Float32Array, sampleRate: number, bits: BitDepth = 16, opts: { loop?: boolean; loopStart?: number } = {}): Buffer {
   const bytes = bits / 8;
   const dataLen = samples.length * bytes;
   const pad = dataLen & 1;
@@ -52,7 +52,7 @@ export function encodeWav(samples: Float32Array, sampleRate: number, bits: BitDe
       0, // sampler data
       0, // loop: cue point id
       0, // loop type: forward
-      0, // loop start (sample)
+      Math.max(0, Math.min(samples.length - 1, Math.round(opts.loopStart ?? 0))), // loop start (sample)
       Math.max(0, samples.length - 1), // loop end (last sample, inclusive)
       0, // fraction
       0, // play count: infinite

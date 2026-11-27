@@ -4,11 +4,15 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildExport, EXPORT_FORMATS, findGodotResDir, writeExport, type ExportFormat } from "../core/export.ts";
+import { buildExport, buildSongExport, EXPORT_FORMATS, findGodotResDir, SONG_EXPORT_FORMATS, writeExport, type ExportFormat, type SongExportFormat } from "../core/export.ts";
 import { renderStrip } from "../core/preview.ts";
 import { buildReport } from "../core/report.ts";
 import { docFromJSON, layerNames, newDoc, parseSpec, resolveSfx, type SfxDoc } from "../core/sfx.ts";
-import { EXT, META_DIR, validateName, type Workspace } from "../core/store.ts";
+import { newSongDoc, resolveSong, type SongDoc } from "../core/song.ts";
+import { buildSongReport, harmonyText } from "../core/songreport.ts";
+import { renderSong } from "../core/songsynth.ts";
+import { renderPianoRoll } from "../core/songview.ts";
+import { EXTS, kindOfFile, META_DIR, validateName, type Workspace } from "../core/store.ts";
 import { render } from "../core/synth.ts";
 import { VERSION } from "../core/version.ts";
 import { encodeWav } from "../core/wav.ts";
@@ -128,8 +132,8 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
           const focus = await ws.getFocus();
           if (focus) broadcast("focus", focus);
         });
-      } else if (rel.endsWith(EXT) && !rel.startsWith(".") && !rel.includes("/.")) {
-        const name = rel.slice(0, -EXT.length);
+      } else if (kindOfFile(rel) && !rel.startsWith(".") && !rel.includes("/.")) {
+        const name = rel.slice(0, -EXTS[kindOfFile(rel)!].length);
         schedule(`c:${name}`, () => broadcast("change", { name }));
       }
     });
@@ -172,6 +176,50 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
           focus: await ws.getFocus(),
         });
       }
+      if (p === "/api/sound" && ws.kindOf(url.searchParams.get("name") ?? "") === "song") {
+        const name = validateName(url.searchParams.get("name") ?? "");
+        const raw = await ws.readRaw(name);
+        let doc: SongDoc;
+        try {
+          doc = await ws.loadSong(name);
+        } catch (e) {
+          return sendJSON(res, 200, { name, kind: "song", raw, error: (e as Error).message });
+        }
+        const rep = buildSongReport(doc.spec);
+        const { song, render: r } = rep;
+        const names = Object.keys(song.instruments);
+        return sendJSON(res, 200, {
+          name,
+          kind: "song",
+          raw,
+          updated: doc.updated,
+          category: "music",
+          notes: doc.spec.notes ?? "",
+          variations: 1,
+          loop: song.loopStart !== null,
+          loopStart: song.loopStart,
+          tempo: song.tempo,
+          key: song.key?.name ?? null,
+          bars: song.bars,
+          harmony: harmonyText(song),
+          layers: names.map((n) => ({ name: n, wave: doc.spec.instruments[n].preset ?? (song.instruments[n].kind === "drums" ? "kit" : "custom"), muted: false })),
+          target: song.master.level,
+          renders: [
+            {
+              variation: 1,
+              duration: r.duration,
+              loudness: r.loudness,
+              peakDb: r.peakDb,
+              gainDb: r.gainDb,
+              shortfallDb: r.shortfallDb,
+              limiterDb: r.limiterDb,
+              layers: r.channels.map((c) => ({ name: c.name, peakDb: Number.isFinite(c.peakDb) ? c.peakDb : null })),
+              pitch: [],
+            },
+          ],
+          findings: rep.findings,
+        });
+      }
       if (p === "/api/sound") {
         const name = validateName(url.searchParams.get("name") ?? "");
         const raw = await ws.readRaw(name);
@@ -210,6 +258,23 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
           })),
           findings: rep.findings,
         });
+      }
+      if ((p === "/api/render.wav" || p === "/api/strip.png") && ws.kindOf(url.searchParams.get("name") ?? "") === "song") {
+        const name = validateName(url.searchParams.get("name") ?? "");
+        const doc = await ws.loadSong(name);
+        const song = resolveSong(doc.spec);
+        const names = Object.keys(song.instruments);
+        const mute = parseMute(url.searchParams.get("mute")).map((i) => names[i]).filter(Boolean);
+        const key = `${p}|${name}|${doc.updated}|${mute.join(",")}|${url.searchParams.get("w") ?? ""}`;
+        const data = cached(key, () => {
+          const r = renderSong(song, { mute });
+          return p === "/api/render.wav"
+            ? encodeWav(r.samples, r.sampleRate, 16, r.loopStart !== null ? { loop: true, loopStart: r.loopStart * r.sampleRate } : {})
+            : renderPianoRoll(song, { bare: true, width: Number(url.searchParams.get("w")) || 900, samples: r.samples, sampleRate: r.sampleRate });
+        });
+        res.writeHead(200, { "Content-Type": p.endsWith(".wav") ? "audio/wav" : "image/png", "Cache-Control": "no-store" });
+        res.end(data);
+        return;
       }
       if (p === "/api/render.wav" || p === "/api/strip.png") {
         const name = validateName(url.searchParams.get("name") ?? "");
@@ -254,6 +319,24 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
         throw new HttpError(400, `Not valid JSON: ${(e as Error).message}`);
       }
       const { tonequill: _v, kind: _k, created: _c, updated: _u, ...spec } = json;
+      if (json.kind === "song" || ws.kindOf(name) === "song") {
+        const updated = await ws.withLock(name, async () => {
+          let doc: SongDoc;
+          try {
+            doc = newSongDoc(spec);
+          } catch (e) {
+            throw new HttpError(400, (e as Error).message);
+          }
+          try {
+            doc.created = (await ws.loadSong(name)).created;
+          } catch {
+            // The old file may be unreadable; keep the new stamp.
+          }
+          await ws.saveSong(name, doc);
+          return doc.updated;
+        });
+        return sendJSON(res, 200, { updated });
+      }
       const updated = await ws.withLock(name, async () => {
         let doc: SfxDoc;
         try {
@@ -282,6 +365,12 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
     if (req.method === "POST" && p === "/api/export") {
       const body = (await readBody(req)) as { name?: string; format?: string };
       const name = validateName(body.name ?? "");
+      if (ws.kindOf(name) === "song") {
+        if (!SONG_EXPORT_FORMATS.includes(body.format as SongExportFormat)) throw new HttpError(400, "Songs export as wav or midi");
+        const doc = await ws.loadSong(name);
+        const paths = await writeExport(buildSongExport(doc.spec, name, { format: body.format as SongExportFormat }), ws.exportsDir);
+        return sendJSON(res, 200, { paths: paths.map((x) => path.relative(ws.root, x).replace(/\\/g, "/")) });
+      }
       if (!EXPORT_FORMATS.includes(body.format as ExportFormat)) throw new HttpError(400, "Unknown format");
       const doc = await ws.load(name);
       const resDir = body.format?.startsWith("godot-") ? await findGodotResDir(ws.exportsDir) : null;

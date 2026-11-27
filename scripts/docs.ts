@@ -35,3 +35,13 @@ await writeFile(`${docs}variations.png`, renderVariations("FOOTSTEP · 5 VARIATI
 const coin = render(resolveSfx(parseSpec(structuredClone(PRESETS.coin)), 1));
 await writeFile(`${docs}coin.png`, renderPreview({ title: "COIN · 320MS · -16.0 LUFS", samples: coin.samples, sampleRate: coin.sampleRate }));
 console.log(`Wrote docs/preview.png, docs/variations.png, docs/coin.png`);
+
+// Piano roll of a demo song, as Claude sees it.
+const { SONG_PRESETS } = await import("../src/core/songpresets.ts");
+const { resolveSong } = await import("../src/core/song.ts");
+const { renderSong } = await import("../src/core/songsynth.ts");
+const { renderPianoRoll } = await import("../src/core/songview.ts");
+const dungeon = resolveSong(SONG_PRESETS.dungeon);
+const mix = renderSong(dungeon);
+await writeFile(`${docs}song.png`, renderPianoRoll(dungeon, { title: "DUNGEON · 84 BPM · A HARMONIC-MINOR · 16 BARS", samples: mix.samples, sampleRate: mix.sampleRate }));
+console.log("Wrote docs/song.png");

@@ -45,11 +45,13 @@
           <div class="transport">
             <button id="play" class="primary" title="Play (Space)">▶ Play</button>
             <button id="stop" title="Stop (Esc)">■ Stop</button>
-            <div class="group" id="vars"></div>
-            <button id="random" title="Random variation with random pitch, like a game would play it (R)">Random</button>
-            <button id="sequence" title="All variations in a row (S)">Sequence</button>
-            <label class="field" title="Time between sounds in a sequence">every <input id="interval" type="number" min="40" max="2000" step="10" value="300" /> ms</label>
-            <label class="field" title="Random pitch range for Random (± semitones)">pitch ± <input id="jitter" type="number" min="0" max="12" step="0.5" value="1" /></label>
+            <span class="sfx-only" id="sfxControls">
+              <div class="group" id="vars"></div>
+              <button id="random" title="Random variation with random pitch, like a game would play it (R)">Random</button>
+              <button id="sequence" title="All variations in a row (S)">Sequence</button>
+              <label class="field" title="Time between sounds in a sequence">every <input id="interval" type="number" min="40" max="2000" step="10" value="300" /> ms</label>
+              <label class="field" title="Random pitch range for Random (± semitones)">pitch ± <input id="jitter" type="number" min="0" max="12" step="0.5" value="1" /></label>
+            </span>
             <label class="check"><input type="checkbox" id="loop" /> Loop</label>
             <span class="spacer"></span>
             <label class="field" title="Player volume">vol <input id="volume" type="range" min="0" max="1" step="0.01" value="0.8" /></label>
@@ -67,9 +69,9 @@
 
           <div class="cols">
             <div class="panel">
-              <h2>Layers</h2>
+              <h2 id="layersTitle">Layers</h2>
               <table class="layers" id="layers"></table>
-              <p class="hint small">M mutes and S solos a layer for listening; the level stays as in the full mix.</p>
+              <p class="hint small" id="layersHint">M mutes and S solos a layer for listening; the level stays as in the full mix.</p>
             </div>
             <div class="panel">
               <h2>Audit</h2>
@@ -77,11 +79,17 @@
             </div>
           </div>
 
+          <div class="panel" id="harmonyPanel" hidden>
+            <h2>Harmony</h2>
+            <pre class="harmony" id="harmony"></pre>
+          </div>
+
           <div class="panel">
             <div class="row">
               <h2>Export</h2>
               <button id="exportWav">WAV</button>
               <button id="exportGodot" title="WAV variations + AudioStreamRandomizer .tres">Godot randomizer</button>
+              <button id="exportMidi" title="One track per instrument, drums on channel 10" hidden>MIDI</button>
               <span class="hint small" id="exportResult"></span>
             </div>
           </div>
