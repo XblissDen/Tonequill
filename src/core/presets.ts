@@ -331,6 +331,128 @@ export const PRESETS: Record<string, SfxSpec> = {
     ],
   },
 
+  fire: {
+    category: "ambience",
+    notes: "Campfire loop: low roar and flickering hiss (wander), crackles and occasional pops (dust).",
+    loop: true,
+    layers: [
+      {
+        name: "roar",
+        wave: "brown",
+        length: 8,
+        env: { attack: 0.2, release: 0.2 },
+        gain: { wander: { range: [-18, -10], rate: 0.6 } },
+        fx: [
+          { type: "lowpass", cutoff: { wander: { range: [150, 450], rate: 0.8 } } },
+          { type: "highpass", cutoff: 50 },
+        ],
+      },
+      {
+        name: "hiss",
+        wave: "noise",
+        length: 8,
+        env: { attack: 0.2, release: 0.2 },
+        gain: { wander: { range: [-26, -14], rate: 5 } },
+        fx: [
+          { type: "highpass", cutoff: 1500 },
+          { type: "lowpass", cutoff: 7000 },
+        ],
+      },
+      {
+        name: "crackle",
+        wave: "dust",
+        freq: { wander: { range: [8, 30], rate: 0.5 } },
+        length: 8,
+        env: { attack: 0.01, release: 0.05 },
+        gain: 2,
+        fx: [{ type: "bandpass", cutoff: 3500, q: 1 }],
+      },
+      {
+        name: "pops",
+        wave: "dust",
+        freq: 1.5,
+        length: 8,
+        env: { attack: 0.01, release: 0.05 },
+        gain: 10,
+        fx: [{ type: "bandpass", cutoff: 900, q: 2 }],
+      },
+    ],
+  },
+
+  rain: {
+    category: "ambience",
+    notes: "Steady rain loop: separate drops (dust), a few ringing drops on surfaces, a soft bed of hiss.",
+    loop: true,
+    layers: [
+      {
+        name: "drops",
+        wave: "dust",
+        freq: 220,
+        length: 8,
+        env: { attack: 0.2, release: 0.2 },
+        fx: [
+          { type: "highpass", cutoff: 2500 },
+          { type: "lowpass", cutoff: 9000 },
+        ],
+      },
+      {
+        name: "plinks",
+        wave: "dust",
+        freq: 10,
+        length: 8,
+        env: { attack: 0.01, release: 0.05 },
+        gain: 14,
+        fx: [{ type: "bandpass", cutoff: { pick: [1800, 2600, 3400] }, q: 5 }],
+      },
+      {
+        name: "bed",
+        wave: "pink",
+        length: 8,
+        env: { attack: 0.2, release: 0.2 },
+        gain: { wander: { range: [-16, -12], rate: 0.2 } },
+        fx: [
+          { type: "highpass", cutoff: 400 },
+          { type: "lowpass", cutoff: 6000 },
+        ],
+      },
+    ],
+  },
+
+  wind: {
+    category: "ambience",
+    notes: "Outdoor wind loop: gusts (gain wander) moving a band of pink noise, a faint whistle, a little low rumble.",
+    loop: { crossfade: 1 },
+    layers: [
+      {
+        name: "body",
+        wave: "pink",
+        length: 10,
+        env: { attack: 0.5, release: 0.5 },
+        gain: { wander: { range: [-24, 0], rate: 0.45 } },
+        fx: [{ type: "bandpass", cutoff: { wander: { range: [250, 900], rate: 0.25 } }, q: 1.5 }],
+      },
+      {
+        name: "whistle",
+        wave: "pink",
+        length: 10,
+        env: { attack: 0.5, release: 0.5 },
+        gain: { wander: { range: [-30, -8], rate: 0.4 } },
+        fx: [{ type: "bandpass", cutoff: { wander: { range: [700, 1600], rate: 0.3 } }, q: 10 }],
+      },
+      {
+        name: "low",
+        wave: "brown",
+        length: 10,
+        env: { attack: 0.5, release: 0.5 },
+        gain: { wander: { range: [-40, -28], rate: 0.3 } },
+        fx: [
+          { type: "lowpass", cutoff: 250 },
+          { type: "highpass", cutoff: 40 },
+        ],
+      },
+    ],
+  },
+
   magic: {
     category: "magic",
     notes: "Sparkle: bell-like FM arpeggio climbing fast, with echo and room.",

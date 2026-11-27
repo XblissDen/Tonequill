@@ -19,7 +19,7 @@ Claude can't hear the sounds it makes, so Tonequill gives it three substitutes, 
 
 ## What it makes
 
-The built-in presets are starting points that Claude then shapes: coin, powerup, jump, laser, explosion, hit, hurt, footsteps (dirt/grass and wooden floor), whoosh, magic, alarm, and a UI set (click, confirm, cancel, error).
+The built-in presets are starting points that Claude then shapes: coin, powerup, jump, laser, explosion, hit, hurt, footsteps (dirt/grass and wooden floor), whoosh, magic, alarm, a UI set (click, confirm, cancel, error), and seamless ambience loops (fire, rain, wind).
 
 Sounds that repeat get **variations**. Put `{"rand": [min, max]}` or `{"pick": [...]}` on any value, set `"variations": 5`, and every variation rolls its own values. Rolls are stable, so editing one value does not reshuffle the rest.
 
@@ -36,10 +36,11 @@ Sounds that repeat get **variations**. Put `{"rand": [min, max]}` or `{"pick": [
 
 ## Features
 
-- **Sources**: sine, triangle, saw, square, pulse (with duty), white/pink/brown noise, chip noise (sample-and-hold), metallic 1-bit noise. Band-limited oscillators (PolyBLEP).
-- **Shaping**: ADSR envelopes with hold, breakpoints on any parameter (`lin`, `exp`, `step`, `smooth`), pitch in Hz or note names, vibrato, tremolo, arpeggios, FM, unison detune, repeats (double buzzes, stutters).
-- **Effects** per layer and on the master: lowpass/highpass/bandpass/notch with resonance and sweeps, peak and shelf EQ, drive, bitcrush, delay, reverb.
+- **Sources**: sine, triangle, saw, square, pulse (with duty), white/pink/brown noise, chip noise (sample-and-hold), metallic 1-bit noise, and dust (random crackles: fire, rain, gravel, snow). Band-limited oscillators (PolyBLEP).
+- **Shaping**: ADSR envelopes with hold, breakpoints on any parameter (`lin`, `exp`, `step`, `smooth`), smooth random `wander` on any parameter (gusts, flicker, drift), pitch in Hz or note names, vibrato, tremolo, arpeggios, FM, unison detune, repeats that can speed up or slow down (stutters, a bouncing ball).
+- **Effects** per layer and on the master: lowpass/highpass/bandpass/notch with resonance and sweeps, peak and shelf EQ, drive, bitcrush, comb (tubes, metal, flanger, jets), delay, reverb.
 - **Level**: loudness normalization per category, peak ceiling, optional lookahead limiter, DC blocking, automatic tail trimming.
+- **Loops**: `"loop": true` renders a seamless loop (crossfaded across the loop point) for ambience and machines; WAVs carry loop points that Godot picks up on import.
 - **Analysis**: loudness, peak, envelope times, pitch path, band balance, a per-segment timeline, previews. `analyze_wav` measures any WAV, so Claude can study a reference sound you like.
 - **Exports**: mono WAV (16 or 24-bit; 22.05, 32, 44.1 or 48 kHz), one file per variation, and Godot `AudioStreamRandomizer` resources.
 - **Editing in the player**: edit the JSON, save (validated), undo.
@@ -135,6 +136,7 @@ Times are in seconds, frequencies in Hz or note names, gains in dB. Any value ca
 - Export into a folder inside the Godot project (`outDir: "C:/Games/my-game/sfx"`) and paths are written as `res://…`. Outside a project the `.tres` refers to the WAVs by relative path, so keep them together.
 - Sounds are mono, so positional players can place them in 2D/3D.
 - Re-exporting keeps the `.tres` uid, so scenes that use it stay linked.
+- Loops (fire, rain, wind…) export with loop points in the WAV; Godot's default import (Loop Mode "Detect From WAV") loops them.
 
 Other engines: export `wav` and pick a random file on each play.
 
@@ -164,7 +166,7 @@ npm run smoke       # drives the real MCP server through an MCP client; writes p
 npm run docs        # renders the README images in docs/
 ```
 
-Roadmap ideas: a random-impulse source and slow random modulation (fire, rain, gravel, wind), seamless loops (engines, ambience) with loop points, OGG export, music in a tracker-style text format with chip instruments, adaptive music (intensity layers and transitions as Godot `AudioStreamInteractive`/`AudioStreamSynchronized`), sharing palettes of instruments across a sound set.
+Roadmap ideas: OGG export, music in a tracker-style text format with chip instruments, adaptive music (intensity layers and transitions as Godot `AudioStreamInteractive`/`AudioStreamSynchronized`), sharing palettes of instruments across a sound set.
 
 ## Credits
 

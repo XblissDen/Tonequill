@@ -291,6 +291,98 @@ export const RECIPES: Record<string, SfxSpec> = {
     ],
     master: { pitch: { rand: [-3, 3] } },
   },
+  "bouncing-ball": {
+    category: "other",
+    layers: [
+      {
+        name: "knock",
+        wave: "sine",
+        freq: [[0, 190], [0.03, 140]],
+        env: { attack: 0.001, decay: 0.06, sustain: 0, release: 0.01 },
+        repeat: { times: 9, interval: 0.45, ratio: 0.7, gain: -2.5 },
+      },
+      {
+        name: "tick",
+        wave: "noise",
+        env: { attack: 0, decay: 0.008, sustain: 0, release: 0.003 },
+        gain: -12,
+        fx: [{ type: "bandpass", cutoff: 2500, q: 1 }],
+        repeat: { times: 9, interval: 0.45, ratio: 0.7, gain: -2.5 },
+      },
+    ],
+  },
+  "footstep-gravel": {
+    category: "footstep",
+    variations: 5,
+    layers: [
+      {
+        name: "heel",
+        wave: "dust",
+        freq: { rand: [2500, 4000] },
+        env: { attack: 0.004, decay: { rand: [0.07, 0.1] }, sustain: 0, release: 0.02 },
+        fx: [{ type: "bandpass", cutoff: { rand: [2000, 3200] }, q: 0.8 }],
+      },
+      {
+        name: "thud",
+        wave: "noise",
+        env: { attack: 0.002, decay: 0.04, sustain: 0, release: 0.01 },
+        gain: -6,
+        fx: [
+          { type: "lowpass", cutoff: 600 },
+          { type: "highpass", cutoff: 80 },
+        ],
+      },
+      {
+        name: "toe",
+        wave: "dust",
+        freq: { rand: [2000, 3500] },
+        start: { rand: [0.09, 0.13] },
+        env: { attack: 0.004, decay: { rand: [0.05, 0.08] }, sustain: 0, release: 0.02 },
+        gain: { rand: [-6, -3] },
+        fx: [{ type: "bandpass", cutoff: { rand: [2200, 3400] }, q: 0.8 }],
+      },
+    ],
+  },
+  "footstep-snow": {
+    category: "footstep",
+    variations: 5,
+    layers: [
+      {
+        name: "crunch",
+        wave: "dust",
+        freq: { rand: [5000, 8000] },
+        env: { attack: 0.012, decay: { rand: [0.12, 0.18] }, sustain: 0, release: 0.03 },
+        fx: [
+          { type: "lowpass", cutoff: 3000 },
+          { type: "highpass", cutoff: 300 },
+        ],
+      },
+      {
+        name: "squeak",
+        wave: "dust",
+        freq: { rand: [300, 500] },
+        start: 0.03,
+        env: { attack: 0.01, decay: 0.08, sustain: 0, release: 0.02 },
+        gain: 6,
+        fx: [{ type: "bandpass", cutoff: { rand: [1200, 1800] }, q: 6 }],
+      },
+    ],
+  },
+  "jet-flyby": {
+    category: "other",
+    layers: [
+      {
+        name: "air",
+        wave: "noise",
+        length: 2.4,
+        env: { attack: 0.4, release: 1 },
+        fx: [
+          { type: "comb", freq: [[0, 2000], [1.6, 150, "smooth"], [3.3, 900, "smooth"]], feedback: 0.85, mix: 0.6 },
+          { type: "lowpass", cutoff: 7000 },
+        ],
+      },
+    ],
+  },
   "motor-spin-up": {
     category: "other",
     layers: [

@@ -3,13 +3,18 @@ import { mixSeed, rng } from "./sfx.ts";
 
 export type BitDepth = 16 | 24;
 
-/** Mono PCM WAV. 16-bit output gets TPDF dither (deterministic). */
-export function encodeWav(samples: Float32Array, sampleRate: number, bits: BitDepth = 16): Buffer {
+/**
+ * Mono PCM WAV. 16-bit output gets TPDF dither (deterministic). With loop, a "smpl" chunk marks the whole
+ * file as a forward loop; engines such as Godot (Loop Mode "Detect From WAV") pick it up on import.
+ */
+export function encodeWav(samples: Float32Array, sampleRate: number, bits: BitDepth = 16, opts: { loop?: boolean } = {}): Buffer {
   const bytes = bits / 8;
   const dataLen = samples.length * bytes;
-  const buf = Buffer.alloc(44 + dataLen);
+  const pad = dataLen & 1;
+  const smplLen = opts.loop ? 8 + 60 : 0;
+  const buf = Buffer.alloc(44 + dataLen + pad + smplLen);
   buf.write("RIFF", 0, "ascii");
-  buf.writeUInt32LE(36 + dataLen, 4);
+  buf.writeUInt32LE(buf.length - 8, 4);
   buf.write("WAVE", 8, "ascii");
   buf.write("fmt ", 12, "ascii");
   buf.writeUInt32LE(16, 16);
@@ -31,6 +36,29 @@ export function encodeWav(samples: Float32Array, sampleRate: number, bits: BitDe
     else buf.writeIntLE(v, o, 3);
     o += bytes;
   }
+  o += pad;
+  if (opts.loop) {
+    buf.write("smpl", o, "ascii");
+    const fields = [
+      60, // chunk size
+      0, // manufacturer
+      0, // product
+      Math.round(1e9 / sampleRate), // sample period, ns
+      60, // MIDI unity note
+      0, // pitch fraction
+      0, // SMPTE format
+      0, // SMPTE offset
+      1, // number of loops
+      0, // sampler data
+      0, // loop: cue point id
+      0, // loop type: forward
+      0, // loop start (sample)
+      Math.max(0, samples.length - 1), // loop end (last sample, inclusive)
+      0, // fraction
+      0, // play count: infinite
+    ];
+    fields.forEach((v, i) => buf.writeUInt32LE(v, o + 4 + i * 4));
+  }
   return buf;
 }
 
@@ -40,6 +68,8 @@ export interface DecodedWav {
   bits: number;
   /** Mono mix of all channels. */
   samples: Float32Array;
+  /** First loop from a "smpl" chunk (sample indices, end inclusive), if any. */
+  loop?: { start: number; end: number };
 }
 
 /** Reads PCM 8/16/24/32-bit and 32/64-bit float WAV files; returns a mono mixdown. */
@@ -49,6 +79,7 @@ export function decodeWav(buf: Buffer): DecodedWav {
   }
   let fmt: { format: number; channels: number; rate: number; bits: number } | null = null;
   let data: Buffer | null = null;
+  let loop: DecodedWav["loop"];
   let o = 12;
   while (o + 8 <= buf.length) {
     const id = buf.toString("ascii", o, o + 4);
@@ -59,6 +90,9 @@ export function decodeWav(buf: Buffer): DecodedWav {
       if (format === 0xfffe && body.length >= 26) format = body.readUInt16LE(24); // WAVE_FORMAT_EXTENSIBLE
       fmt = { format, channels: body.readUInt16LE(2), rate: body.readUInt32LE(4), bits: body.readUInt16LE(14) };
     } else if (id === "data") data = body;
+    else if (id === "smpl" && body.length >= 36 + 24 && body.readUInt32LE(28) > 0) {
+      loop = { start: body.readUInt32LE(36 + 8), end: body.readUInt32LE(36 + 12) };
+    }
     o += 8 + size + (size & 1);
   }
   if (!fmt || !data) throw new Error("WAV file has no fmt or data chunk.");
@@ -83,5 +117,5 @@ export function decodeWav(buf: Buffer): DecodedWav {
     }
     out[i] = s / channels;
   }
-  return { sampleRate: rate, channels, bits, samples: out };
+  return { sampleRate: rate, channels, bits, samples: out, ...(loop ? { loop } : {}) };
 }

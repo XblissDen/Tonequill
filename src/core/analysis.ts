@@ -110,6 +110,8 @@ export const SILENT_LUFS = -100;
  * than that, and a 400 ms window would rate a 60 ms footstep 8 dB quieter than it sounds. 100 ms is close to
  * the ear's own integration time, and steady sounds read the same as LUFS-M. */
 export const LOUDNESS_WINDOW = 0.1;
+/** Loops (ambience beds) are measured like LUFS short-term: one gust or crackle should not set the level of the whole bed. */
+export const LOOP_LOUDNESS_WINDOW = 3;
 
 /** Max K-weighted loudness over sliding windows (default 100 ms, 5 ms hop), in LUFS. Shorter sounds count as padded with silence. */
 export function loudnessMax(x: Float32Array, sr: number, window = LOUDNESS_WINDOW): number {
@@ -241,7 +243,7 @@ function frameStats(mag: Float64Array, binHz: number, lobe: number): { centroid:
   return { centroid: den > 0 ? num / den : 0, flatness, peakHz, prominence: pkBin > 0 ? prominence(mag, pkBin, lobe) : 1 };
 }
 
-export function analyze(x: Float32Array, sr: number): Analysis {
+export function analyze(x: Float32Array, sr: number, opts: { loop?: boolean } = {}): Analysis {
   const n = x.length;
   const duration = n / sr;
   let pk = 0;
@@ -335,7 +337,7 @@ export function analyze(x: Float32Array, sr: number): Analysis {
     sampleRate: sr,
     duration,
     peakDb: gainToDb(pk),
-    loudness: loudnessMax(x, sr),
+    loudness: loudnessMax(x, sr, opts.loop ? LOOP_LOUDNESS_WINDOW : LOUDNESS_WINDOW),
     rmsDb: gainToDb(Math.sqrt(sq / Math.max(1, n))),
     dc: sum / Math.max(1, n),
     leadingSilence: lead / sr,

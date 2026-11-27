@@ -9,7 +9,9 @@ Local sound-effects studio driven over MCP. Node ≥ 22.18 runs the TypeScript d
 Rules:
 - Only erasable TypeScript syntax (no enums, namespaces or parameter properties); import local files with `.ts` extensions.
 - Rendering must stay deterministic: all randomness goes through `rng(mixSeed(...))`, seeded by spec seed, variation and path or layer.
-- Loudness is the K-weighted max over 100 ms windows (`LOUDNESS_WINDOW`); category targets in `sfx.ts` are tuned to it.
+- Loudness is the K-weighted max over 100 ms windows (`LOUDNESS_WINDOW`), 3 s for loops (`LOOP_LOUDNESS_WINDOW`); category targets in `sfx.ts` are tuned to it.
+- Loops render exactly one cycle (`seamLoop` in `synth.ts`); keep exports and the player gapless (WAV `smpl` loop points, `AudioBufferSourceNode.loop`).
+- Guide examples live in `recipes.ts`; tests require every recipe and preset to pass the audit without warnings.
 - Never write to stdout in the MCP server (stdio transport); log with `console.error`.
 
 Checks: `npm run typecheck`, `npm test`, `npm run smoke` (drives the real MCP server through a client and writes previews).

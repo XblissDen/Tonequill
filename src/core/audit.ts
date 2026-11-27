@@ -111,11 +111,37 @@ export function audit({ spec, renders, analyses }: AuditInput): Finding[] {
     if (r.limiterDb > 6) {
       add("limiter", "warn", v, r.limiterDb, fixed1, (s) => `the limiter removes up to ${s} dB; transients may sound squashed. Soften the transient or lower the target.`);
     }
-    if (a.leadingSilence > 0.01) {
-      add("lead", "warn", v, a.leadingSilence, ms, (s) => `starts after ${s} of silence: the game will feel laggy. Start a layer at 0.`);
-    }
-    if (a.startStep > 0.5) {
-      add("step", "info", v, 0, String, () => "starts with a hard step (click). Fine for hits and chip blips; for soft or tonal sounds use env.attack ≥ 0.003.");
+    if (r.loop) {
+      // The loop point: the end runs straight into the start, so level and waveform must continue.
+      const x = r.samples;
+      const n = x.length;
+      const w = Math.max(1, Math.min(Math.round(0.05 * r.sampleRate), Math.floor(n / 4)));
+      const rms = (from: number, to: number) => {
+        let s = 0;
+        for (let k = from; k < to; k++) s += x[k] * x[k];
+        return Math.sqrt(s / Math.max(1, to - from));
+      };
+      const jumpDb = Math.abs(20 * Math.log10((rms(n - w, n) + 1e-9) / (rms(0, w) + 1e-9)));
+      if (jumpDb > 4) {
+        add("seam", "warn", v, jumpDb, fixed1, (s) => `the level jumps ${s} dB at the loop point. Keep the layers steady at both ends, or lengthen loop.crossfade.`);
+      }
+      let avg = 0;
+      for (let k = 1; k < n; k++) avg += Math.abs(x[k] - x[k - 1]);
+      avg /= Math.max(1, n - 1);
+      const jump = Math.abs(x[0] - x[n - 1]);
+      if (avg > 0 && jump > 8 * avg) {
+        add("seamclick", "warn", v, jump / avg, (q) => q.toFixed(0), (s) => `the waveform jumps at the loop point (${s}× a normal step): a click every cycle. Use a longer loop.crossfade.`);
+      }
+      if (r.loop.length < 2) {
+        add("shortloop", "info", v, r.loop.length, ms, (s) => `a ${s} loop repeats often and gets recognizable; beds usually loop every 4–15 s.`);
+      }
+    } else {
+      if (a.leadingSilence > 0.01) {
+        add("lead", "warn", v, a.leadingSilence, ms, (s) => `starts after ${s} of silence: the game will feel laggy. Start a layer at 0.`);
+      }
+      if (a.startStep > 0.5) {
+        add("step", "info", v, 0, String, () => "starts with a hard step (click). Fine for hits and chip blips; for soft or tonal sounds use env.attack ≥ 0.003.");
+      }
     }
     if (Math.abs(a.dc) > 0.01) add("dc", "warn", v, a.dc, (n) => n.toFixed(3), (s) => `DC offset ${s}.`);
     const typical = TYPICAL_LENGTH[category];

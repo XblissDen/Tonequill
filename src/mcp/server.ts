@@ -111,6 +111,10 @@ const zSpec = z
     notes: z.string().optional().describe("What the sound is for, mood, the user's words."),
     variations: z.number().int().min(1).max(MAX_VARIATIONS).optional().describe("Variations rolled from rand/pick values (default 1)."),
     seed: z.number().int().optional(),
+    loop: z
+      .union([z.boolean(), z.object({ crossfade: z.number() }).strict()])
+      .optional()
+      .describe("Seamless loop for ambience and engines (guide topic ambience)."),
     layers: z
       .array(z.record(z.string(), z.unknown()))
       .min(1)
@@ -137,7 +141,7 @@ const zLayerOp = z.discriminatedUnion("action", [
 // ---------- server ----------
 
 const INSTRUCTIONS = `Tonequill is a local sound-effects studio for games. You design sounds as synth layers + effects in *.sfx.json files; the user listens in a live browser player (open_player, play) and exports WAVs or Godot resources.
-Before your first sound in a session, read guide (topic "workflow", then "format"); read "synthesis", "recipes", "levels", "variations" or "godot" when relevant, and "retro" (sfxr-style 8-bit), "percussion" (drums, metal, bells, FM) or "everyday" (phone tones, sirens, bubbles, doors, motors, hum) for ready-to-use specs.
+Before your first sound in a session, read guide (topic "workflow", then "format"); read "synthesis", "recipes", "levels", "variations" or "godot" when relevant, and "retro" (sfxr-style 8-bit), "percussion" (drums, metal, bells, FM) "everyday" (phone tones, sirens, bubbles, doors, motors, hum, gravel and snow steps) or "ambience" (seamless loops: fire, rain, wind) for ready-to-use specs.
 You cannot hear: every create/edit returns measurements (length, loudness, envelope, pitch path, band balance, warnings). Check them against your intent and use render_preview (waveform, level, spectrogram, per-layer lanes, variations) before calling a sound done; run audit at the end, then play it for the user and ask for feedback.
 Sounds are files <workspace>/<name>.sfx.json (workspace: ${ws.root}). Exports go to <workspace>/exports unless outDir is given.`;
 
@@ -285,7 +289,7 @@ server.registerTool(
       }
       const v = Math.min(count, a.variation ?? 1);
       const r = render(resolveSfx(spec, v));
-      const an = analyze(r.samples, r.sampleRate);
+      const an = analyze(r.samples, r.sampleRate, { loop: r.loop !== null });
       const png = previewImage(name, spec, v, { layers: a.layers, from: a.from, to: a.to });
       const layerInfo = r.layers.map((l, i) => `${i}:${l.name} peak ${l.muted ? "muted" : `${l.peakDb.toFixed(1)} dBFS`}`).join(" · ");
       return ok(

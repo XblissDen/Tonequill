@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { analyze, loudnessMax } from "../src/core/analysis.ts";
+import { analyze, loudnessMax, spectrumAt } from "../src/core/analysis.ts";
 import { audit } from "../src/core/audit.ts";
 import { applyLayerOp, setPath } from "../src/core/edit.ts";
 import { buildExport } from "../src/core/export.ts";
@@ -10,7 +10,7 @@ import { PRESETS } from "../src/core/presets.ts";
 import { RECIPES } from "../src/core/recipes.ts";
 import { buildReport } from "../src/core/report.ts";
 import { docFromJSON, docToJSON, newDoc, parseSpec, resolveSfx, roll, stringifySpec, type SfxSpec } from "../src/core/sfx.ts";
-import { envelope, render, renderSpec } from "../src/core/synth.ts";
+import { envelope, render, renderSpec, repeatTimes } from "../src/core/synth.ts";
 import { decodeWav, encodeWav } from "../src/core/wav.ts";
 
 const close = (a: number, b: number, tol: number, msg?: string) => assert.ok(Math.abs(a - b) <= tol, msg ?? `${a} is not within ${tol} of ${b}`);
@@ -224,4 +224,78 @@ test("every JSON spec printed in the guide parses", () => {
     }
   }
   assert.equal(count, Object.keys(RECIPES).length);
+});
+
+const rms = (x: Float32Array) => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length);
+
+test("dust: energy grows with the crackle rate", () => {
+  const at = (freq: number) =>
+    rms(renderSpec(parseSpec({ layers: [{ wave: "dust", freq, length: 2, env: { attack: 0, release: 0 } }], master: { level: { mode: "off" } } })).samples);
+  const ratio = at(400) / at(50);
+  assert.ok(ratio > 2.2 && ratio < 3.6, `rms ratio ${ratio} should be near sqrt(8)`);
+});
+
+test("wander: a smooth random curve inside its range, rolled per variation", () => {
+  const spec = parseSpec({
+    variations: 2,
+    layers: [{ wave: "noise", length: 1, gain: { wander: { range: [-20, -5], rate: 2 } }, fx: [{ type: "lowpass", cutoff: { wander: { range: [200, 2000], rate: 1 } } }] }],
+  });
+  const a = resolveSfx(spec, 1).layers[0];
+  const b = resolveSfx(spec, 2).layers[0];
+  const g = a.gain as { t: number; v: number }[];
+  assert.ok(Array.isArray(g) && g.length > 50);
+  assert.ok(g.every((p) => p.v >= -20 && p.v <= -5));
+  assert.deepEqual(resolveSfx(spec, 1).layers[0].gain, g, "same variation, same curve");
+  assert.notDeepEqual(b.gain, g, "another variation, another curve");
+  const cut = (a.fx[0] as { cutoff: { v: number }[] }).cutoff;
+  assert.ok(cut.every((p) => p.v >= 200 && p.v <= 2000));
+  assert.throws(() => parseSpec({ layers: [{ wave: "noise", length: 1, gain: { wander: { range: [0, 1], rate: 100 } } }] }), /rate/);
+});
+
+test("repeat ratio speeds up or slows down the plays", () => {
+  const r = (ratio: number) => repeatTimes({ times: 4, interval: 0.4, gain: 0, pitch: 0, ratio });
+  assert.deepEqual(r(1).map((t) => +t.toFixed(6)), [0, 0.4, 0.8, 1.2]);
+  assert.deepEqual(r(0.5).map((t) => +t.toFixed(6)), [0, 0.4, 0.6, 0.7]);
+  assert.deepEqual(r(2).map((t) => +t.toFixed(6)), [0, 0.4, 1.2, 2.8]);
+});
+
+test("comb: noise rings at the comb frequency", () => {
+  const spec = parseSpec({
+    layers: [{ wave: "noise", length: 1, fx: [{ type: "comb", freq: 500, feedback: 0.9, mix: 1 }] }],
+    master: { level: { mode: "off" } },
+  });
+  const x = renderSpec(spec).samples;
+  let on = 0;
+  let off = 0;
+  for (let c = 4096; c < x.length - 4096; c += 2048) {
+    const m = spectrumAt(x, c, 4096, 4096);
+    const bin = (hz: number) => m[Math.round((hz * 4096) / 44100)];
+    on += bin(500) + bin(1000);
+    off += bin(750) + bin(1250);
+  }
+  assert.ok(on > 4 * off, `peaks ${on} vs gaps ${off}`);
+});
+
+test("loops are exactly one cycle long, seamless, and carry WAV loop points", () => {
+  for (const name of ["fire", "rain", "wind"]) {
+    const spec = parseSpec(structuredClone(PRESETS[name]));
+    const r = renderSpec(spec);
+    assert.ok(r.loop, `${name} is a loop`);
+    assert.equal(r.samples.length, Math.round(r.loop!.length * 44100));
+    const x = r.samples;
+    let avg = 0;
+    for (let i = 1; i < x.length; i++) avg += Math.abs(x[i] - x[i - 1]);
+    avg /= x.length - 1;
+    assert.ok(Math.abs(x[0] - x[x.length - 1]) < 8 * avg, `${name}: no jump at the loop point`);
+    const files = buildExport(spec, name, { format: "wav" });
+    const wav = decodeWav(files[0].data);
+    assert.deepEqual(wav.loop, { start: 0, end: x.length - 1 });
+  }
+  const oneShot = decodeWav(buildExport(parseSpec(structuredClone(PRESETS.coin)), "coin", { format: "wav" })[0].data);
+  assert.equal(oneShot.loop, undefined);
+});
+
+test("audit catches a loop point that jumps", () => {
+  const spec = parseSpec({ loop: { crossfade: 0.005 }, layers: [{ wave: "sine", freq: 100, length: 1, gain: [[0, -30], [1, 0]] }] });
+  assert.match(buildReport(spec).findings.map((f) => f.text).join("\n"), /loop point/);
 });

@@ -49,6 +49,11 @@ export function paramMax(p: Param): number {
   return typeof p === "number" ? p : Math.max(...p.map((x) => x.v));
 }
 
+/** Smallest value a parameter takes. */
+export function paramMin(p: Param): number {
+  return typeof p === "number" ? p : Math.min(...p.map((x) => x.v));
+}
+
 // ---------- filters ----------
 
 export type SvfMode = "lowpass" | "highpass" | "bandpass" | "notch";
@@ -196,6 +201,29 @@ export function crush(x: Float32Array, sr: number, bits: number, rate: number): 
 
 // ---------- time effects ----------
 
+/** Feedback comb filter: resonances at freq and its multiples (metallic rings, tubes, flanging when swept). */
+export function comb(x: Float32Array, sr: number, freq: Float32Array, feedback: number, mix: number): void {
+  let minF = Infinity;
+  for (let i = 0; i < freq.length; i++) if (freq[i] < minF) minF = freq[i];
+  const maxD = Math.ceil(sr / Math.max(20, minF)) + 2;
+  const size = maxD + 2;
+  const buf = new Float32Array(size); // past outputs, circular
+  const norm = 1 - Math.abs(feedback); // unity gain at the resonant peaks
+  let w = 0;
+  for (let i = 0; i < x.length; i++) {
+    const d = Math.min(maxD, Math.max(2, sr / Math.max(20, freq[i])));
+    let rp = w - d;
+    if (rp < 0) rp += size;
+    const i0 = Math.floor(rp);
+    const frac = rp - i0;
+    const delayed = buf[i0] * (1 - frac) + buf[(i0 + 1) % size] * frac;
+    const y = x[i] + feedback * delayed;
+    buf[w] = y;
+    w = (w + 1) % size;
+    x[i] = x[i] * (1 - mix) + mix * y * norm;
+  }
+}
+
 export function delay(x: Float32Array, sr: number, time: number, feedback: number, mix: number, tone: number): void {
   const d = Math.max(1, Math.round(time * sr));
   const line = new Float32Array(x.length);
@@ -260,6 +288,10 @@ export function fxTail(fx: readonly Fx[]): number {
   for (const f of fx) {
     if (f.type === "delay") t += delayTail(f.time, f.feedback);
     else if (f.type === "reverb") t += reverbTail(f.size) + f.predelay;
+    else if (f.type === "comb" && Math.abs(f.feedback) > 0.001) {
+      const lowest = Math.max(20, paramMin(f.freq));
+      t += Math.min(4, (1 / lowest) * (Math.log(0.001) / Math.log(Math.abs(f.feedback))));
+    }
   }
   return t;
 }
@@ -291,6 +323,9 @@ export function applyFx(x: Float32Array, sr: number, fx: readonly Fx[], t0 = 0):
         break;
       case "crush":
         crush(x, sr, f.bits, f.rate);
+        break;
+      case "comb":
+        comb(x, sr, series(f.freq, x.length, sr, "exp", t0), f.feedback, f.mix);
         break;
       case "delay":
         delay(x, sr, f.time, f.feedback, f.mix, f.tone);

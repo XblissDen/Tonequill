@@ -92,10 +92,11 @@ function stopAll() {
   markPlaying(null);
 }
 
-function startBuffer(buf, { when = 0, rate = 1, offset = 0, track = true, variation } = {}) {
+function startBuffer(buf, { when = 0, rate = 1, offset = 0, track = true, variation, loop = false } = {}) {
   const c = audio();
   const src = c.createBufferSource();
   src.buffer = buf;
+  src.loop = loop; // seamless: loop sounds are rendered exactly one cycle long
   src.playbackRate.value = rate;
   src.connect(out);
   const at = c.currentTime + when;
@@ -103,7 +104,7 @@ function startBuffer(buf, { when = 0, rate = 1, offset = 0, track = true, variat
   active.add(src);
   src.onended = () => active.delete(src);
   if (track) {
-    head = { start: at, duration: buf.duration / rate, offset: offset / rate, total: buf.duration / rate, variation };
+    head = { start: at, duration: buf.duration / rate, offset: offset / rate, total: buf.duration / rate, variation, loop };
     $("playhead").hidden = false;
     requestAnimationFrame(tick);
   }
@@ -112,7 +113,8 @@ function startBuffer(buf, { when = 0, rate = 1, offset = 0, track = true, variat
 
 function tick() {
   if (!head || !ctx) return;
-  const t = ctx.currentTime - head.start + head.offset;
+  let t = ctx.currentTime - head.start + head.offset;
+  if (head.loop) t = Math.max(0, t) % head.total;
   if (t > head.total) {
     $("playhead").hidden = true;
     head = null;
@@ -136,9 +138,10 @@ async function play(v = state.variation, offset = 0) {
   stopAll();
   try {
     const buf = await getBuffer(v);
-    const { duration } = startBuffer(buf, { offset, variation: v });
+    const loop = !!state.info.loop;
+    const { duration } = startBuffer(buf, { offset, variation: v, loop });
     markPlaying(v);
-    scheduleLoop(duration, () => play(v));
+    if (!loop) scheduleLoop(duration, () => play(v));
   } catch (e) {
     toast(`Could not play: ${e.message}`);
   }
@@ -153,9 +156,10 @@ async function playRandom() {
   const rate = Math.pow(2, ((Math.random() * 2 - 1) * j) / 12);
   try {
     const buf = await getBuffer(v);
-    const { duration } = startBuffer(buf, { rate, variation: v });
+    const loop = !!state.info.loop;
+    const { duration } = startBuffer(buf, { rate, variation: v, loop });
     markPlaying(v);
-    scheduleLoop(duration, playRandom);
+    if (!loop) scheduleLoop(duration, playRandom);
   } catch (e) {
     toast(`Could not play: ${e.message}`);
   }
@@ -225,7 +229,7 @@ function renderList() {
     name.textContent = s.name;
     const meta = document.createElement("span");
     meta.className = "meta";
-    meta.textContent = s.error ? "error" : `${s.category ?? "other"}${s.variations > 1 ? ` ×${s.variations}` : ""}`;
+    meta.textContent = s.error ? "error" : `${s.category ?? "other"}${s.loop ? " ∞" : ""}${s.variations > 1 ? ` ×${s.variations}` : ""}`;
     li.append(name, meta);
     li.title = s.notes ?? "";
     li.onclick = () => {
@@ -496,6 +500,7 @@ async function exportAs(format) {
 }
 
 $("play").onclick = () => play(state.variation);
+$("stop").onclick = stopAll;
 $("random").onclick = playRandom;
 $("sequence").onclick = playSequence;
 $("save").onclick = save;

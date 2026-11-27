@@ -14,14 +14,14 @@ export function buildReport(spec: SfxSpec): Report {
   const count = spec.variations ?? 1;
   const renders: Rendered[] = [];
   for (let v = 1; v <= count; v++) renders.push(render(resolveSfx(spec, v)));
-  const analyses = renders.map((r) => analyze(r.samples, r.sampleRate));
+  const analyses = renders.map((r) => analyze(r.samples, r.sampleRate, { loop: r.loop !== null }));
   return { renders, analyses, findings: audit({ spec, renders, analyses }) };
 }
 
 export function headline(name: string, spec: SfxSpec): string {
   const count = spec.variations ?? 1;
   const layers = spec.layers.map((l, i) => `${layerNames(spec)[i]}${l.mute ? " (muted)" : ""}`).join(", ");
-  return `"${name}" · ${spec.category ?? "other"} · ${count} variation${count > 1 ? "s" : ""} · layers: ${layers}`;
+  return `"${name}" · ${spec.category ?? "other"}${spec.loop ? " · loop" : ""} · ${count} variation${count > 1 ? "s" : ""} · layers: ${layers}`;
 }
 
 /** The text every create/edit returns: what the sound measures like, plus problems. */
@@ -30,6 +30,7 @@ export function summaryText(name: string, spec: SfxSpec, rep: Report): string {
   const a = rep.analyses[0];
   const target = resolveSfx(spec, 1).master.level;
   const lines = [headline(name, spec)];
+  if (r.loop) lines.push(`Loop ${ms(r.loop.length)}, crossfade ${ms(r.loop.crossfade)}; loudness over 3 s windows (like LUFS short-term).`);
   const levelNote =
     target.mode === "loudness"
       ? ` (target ${target.target}${r.shortfallDb > 0.5 ? `, ${r.shortfallDb.toFixed(1)} dB short: peak-limited` : ""}${r.limiterDb > 0 ? `, limiter -${r.limiterDb.toFixed(1)} dB` : ""})`

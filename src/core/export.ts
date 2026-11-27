@@ -54,7 +54,7 @@ export function buildExport(spec: SfxSpec, name: string, o: ExportOptions): Expo
   const names = wavNames(name, vars, total);
   const files: ExportFile[] = vars.map((v, i) => {
     const r = renderSpec(spec, v, { sampleRate: o.sampleRate });
-    return { path: names[i], data: encodeWav(r.samples, r.sampleRate, o.bitDepth ?? 16), mime: "audio/wav" };
+    return { path: names[i], data: encodeWav(r.samples, r.sampleRate, o.bitDepth ?? 16, { loop: r.loop !== null }), mime: "audio/wav" };
   });
   if (o.format === "wav") return files;
 

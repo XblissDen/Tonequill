@@ -10,11 +10,11 @@ import { z } from "zod";
 import { isNote, noteToFreq } from "./notes.ts";
 
 export const FORMAT_VERSION = 1;
-export const MAX_SECONDS = 12;
+export const MAX_SECONDS = 30;
 export const MAX_LAYERS = 12;
 export const MAX_VARIATIONS = 16;
 
-export const WAVES = ["sine", "triangle", "saw", "square", "pulse", "noise", "pink", "brown", "chipnoise", "metal"] as const;
+export const WAVES = ["sine", "triangle", "saw", "square", "pulse", "noise", "pink", "brown", "chipnoise", "metal", "dust"] as const;
 export type Wave = (typeof WAVES)[number];
 export const NOISE_WAVES: readonly Wave[] = ["noise", "pink", "brown"];
 
@@ -62,7 +62,7 @@ export const TYPICAL_LENGTH: Record<Category, number> = {
   magic: 2.5,
   creature: 2,
   alert: 2,
-  ambience: 12,
+  ambience: 30,
   other: 12,
 };
 
@@ -81,17 +81,27 @@ const zPick = z
   .describe("Random choice from the list, rolled per variation.");
 
 const VALUE_HINT = 'a number, {"rand": [min, max]} or {"pick": [a, b, ...]}';
-const PARAM_HINT = `${VALUE_HINT}, a note like "C5" (freq only), or [[time, value], [time, value, curve], ...] points`;
+const PARAM_HINT = `${VALUE_HINT}, a note like "C5" (freq only), {"wander": {"range": [a, b], "rate": hz}}, or [[time, value], [time, value, curve], ...] points`;
 
 export const zNum = z.union([z.number(), zRand, zPick], { error: `Expected ${VALUE_HINT}.` });
 const zValue = z.union([z.number(), z.string(), zRand, zPick]);
 const zPoint = z.union([z.tuple([zNum, zValue]), z.tuple([zNum, zValue, z.enum(CURVES)])], {
   error: 'A point is [time, value] or [time, value, "lin"|"exp"|"step"|"smooth"].',
 });
+const zWander = z
+  .object({
+    wander: z
+      .object({
+        range: z.tuple([zValue, zValue]).describe("The two limits it moves between."),
+        rate: zNum.describe("New targets per second, 0.05–40 (0.3 slow drift, 2 gusts, 8 flicker)."),
+      })
+      .strict(),
+  })
+  .strict();
 export const zParam = z
-  .union([zValue, z.array(zPoint).min(1).max(256)], { error: `Expected ${PARAM_HINT}.` })
+  .union([zValue, zWander, z.array(zPoint).min(1).max(256)], { error: `Expected ${PARAM_HINT}.` })
   .describe(
-    'A constant, or breakpoints [[t, v], [t, v, curve]] over time (seconds from the layer start; master: from the sound start). The curve of a point shapes the segment that ends there: "lin", "exp" (default for freq and cutoff), "step" (jump at that time), "smooth".',
+    'A constant; breakpoints [[t, v], [t, v, curve]] over time (seconds from the layer start; master: from the sound start; the curve of a point shapes the segment that ends there: "lin", "exp" (default for freq and cutoff), "step" (jump), "smooth"); or {"wander": {"range": [a, b], "rate": hz}}: smooth random movement between a and b (gusts, flicker, drift), rolled per variation.',
   );
 
 const zFilterFx = (type: "lowpass" | "highpass" | "bandpass" | "notch") =>
@@ -144,6 +154,14 @@ export const zFx = z.discriminatedUnion(
       .strict(),
     z
       .object({
+        type: z.literal("comb"),
+        freq: zParam.describe("Resonant frequency in Hz (the delay is 1/freq); sweep it for flanging and jets."),
+        feedback: zNum.optional().describe("-0.98–0.98 (default 0.7); higher rings longer, negative sounds hollower."),
+        mix: zNum.optional().describe("0–1 (default 0.5)."),
+      })
+      .strict(),
+    z
+      .object({
         type: z.literal("reverb"),
         size: zNum.optional().describe("0–1 room size (default 0.5)."),
         damp: zNum.optional().describe("0–1 high-frequency damping (default 0.5)."),
@@ -152,7 +170,7 @@ export const zFx = z.discriminatedUnion(
       })
       .strict(),
   ],
-  { error: "Unknown fx type: use lowpass, highpass, bandpass, notch, peak, lowshelf, highshelf, drive, crush, delay or reverb." },
+  { error: "Unknown fx type: use lowpass, highpass, bandpass, notch, peak, lowshelf, highshelf, drive, crush, comb, delay or reverb." },
 );
 
 export const zLayer = z
@@ -161,9 +179,9 @@ export const zLayer = z
     wave: z
       .union([z.enum(WAVES), z.object({ pick: z.array(z.enum(WAVES)).min(1) }).strict()])
       .describe(
-        "sine, triangle, saw, square, pulse (duty), noise (white), pink, brown, chipnoise (sample-and-hold noise, freq = new values per second), metal (tonal 1-bit noise at pitch freq).",
+        "sine, triangle, saw, square, pulse (duty), noise (white), pink, brown, chipnoise (sample-and-hold noise, freq = new values per second), metal (tonal 1-bit noise at pitch freq), dust (random single clicks, freq = clicks per second: crackle, rain, gravel).",
       ),
-    freq: zParam.optional().describe('Hz or note ("C5"). Default 440 (chipnoise 8000). Ignored by noise/pink/brown.'),
+    freq: zParam.optional().describe('Hz or note ("C5"). Default 440 (chipnoise 8000, dust 20). Ignored by noise/pink/brown.'),
     duty: zParam.optional().describe("Pulse width 0.05–0.95 (pulse only, default 0.25)."),
     start: zNum.optional().describe("Seconds from the sound start (default 0)."),
     length: zNum
@@ -225,6 +243,9 @@ export const zLayer = z
         interval: zNum.describe("Seconds between plays."),
         gain: zNum.optional().describe("dB change per repeat, e.g. -4."),
         pitch: zNum.optional().describe("Semitones per repeat, e.g. 2 (rising) or -1."),
+        ratio: zNum
+          .optional()
+          .describe("Each gap is the previous × ratio (default 1): 0.7 speeds up like a bouncing ball, 1.3 slows down."),
       })
       .strict()
       .optional(),
@@ -266,6 +287,12 @@ const specShape = {
     .optional()
     .describe("How many variations to roll from rand/pick values (default 1)."),
   seed: z.number().int().optional().describe("Random seed (default 1). Change it to reroll every variation."),
+  loop: z
+    .union([z.boolean(), z.object({ crossfade: zNum.describe("Seconds blended across the loop point (default 0.5).") }).strict()])
+    .optional()
+    .describe(
+      "Seamless loop (ambience, engines): the loop is as long as the longest layer gate (start + length); what plays past it is blended into the start. Exported WAVs carry loop points.",
+    ),
   layers: z.array(zLayer).min(1).max(MAX_LAYERS),
   master: zMaster.optional(),
 };
@@ -337,6 +364,7 @@ export function docToJSON(doc: SfxDoc): Record<string, unknown> {
   if (s.notes) out.notes = s.notes;
   if (s.variations !== undefined) out.variations = s.variations;
   if (s.seed !== undefined) out.seed = s.seed;
+  if (s.loop !== undefined && s.loop !== false) out.loop = s.loop;
   out.layers = s.layers;
   if (s.master && Object.keys(s.master).length) out.master = s.master;
   out.created = doc.created;
@@ -454,6 +482,7 @@ export type Fx =
   | { type: "peak" | "lowshelf" | "highshelf"; freq: number; gain: number; q: number }
   | { type: "drive"; amount: Param }
   | { type: "crush"; bits: number; rate: number }
+  | { type: "comb"; freq: Param; feedback: number; mix: number }
   | { type: "delay"; time: number; feedback: number; mix: number; tone: number }
   | { type: "reverb"; size: number; damp: number; mix: number; predelay: number };
 
@@ -474,7 +503,7 @@ export interface Layer {
   fm?: { ratio: Param; index: Param };
   unison?: { voices: number; detune: number };
   fx: Fx[];
-  repeat?: { times: number; interval: number; gain: number; pitch: number };
+  repeat?: { times: number; interval: number; gain: number; pitch: number; ratio: number };
   mute: boolean;
 }
 
@@ -492,10 +521,22 @@ export interface Sfx {
   seed: number;
   layers: Layer[];
   master: { gain: number; pitch: number; fx: Fx[]; level: Level };
+  /** Seamless loop: crossfade in seconds; null for a one-shot. */
+  loop: { crossfade: number } | null;
 }
+
+/** Most new targets per second a wander may have. */
+export const MAX_WANDER_RATE = 40;
 
 class Resolver {
   readonly path: string[] = [];
+  readonly seed: number;
+  readonly variation: number;
+
+  constructor(seed: number, variation: number) {
+    this.seed = seed;
+    this.variation = variation;
+  }
 
   fail(msg: string, ...sub: (string | number)[]): never {
     throw new Error(`${[...this.path, ...sub.map(String)].join(".")}: ${msg}`);
@@ -523,6 +564,7 @@ class Resolver {
 
   param(v: unknown, key: string, kind: "freq" | "plain", range: [number, number], fallback: number): Param {
     if (v === undefined) return fallback;
+    if (typeof v === "object" && v !== null && !Array.isArray(v) && "wander" in v) return this.wander(v.wander, key, kind, range);
     if (!Array.isArray(v)) return this.value(v, key, kind, range);
     this.path.push(key);
     let last = -Infinity;
@@ -535,6 +577,25 @@ class Resolver {
       return arr[2] ? { t, v: val, c: arr[2] as Curve } : { t, v: val };
     });
     this.path.pop();
+    return pts;
+  }
+
+  /** A smooth random curve between two limits, as breakpoints (log-spaced for frequencies). */
+  wander(raw: unknown, key: string, kind: "freq" | "plain", range: [number, number]): Point[] {
+    this.path.push(key, "wander");
+    const w = raw as { range: unknown[]; rate: unknown };
+    const lo = this.value(w.range[0], "range.0", kind, range);
+    const hi = this.value(w.range[1], "range.1", kind, range);
+    const rate = this.num(w.rate, "rate", [0.05, MAX_WANDER_RATE]);
+    const random = rng(mixSeed(this.seed, this.variation, "wander", this.path.join(".")));
+    this.path.splice(-2);
+    const log = kind === "freq" && lo > 0 && hi > 0;
+    const pts: Point[] = [];
+    const n = Math.ceil(MAX_SECONDS * rate) + 2;
+    for (let k = 0; k < n; k++) {
+      const u = random();
+      pts.push({ t: k / rate, v: log ? lo * Math.pow(hi / lo, u) : lo + (hi - lo) * u, c: "smooth" });
+    }
     return pts;
   }
 
@@ -572,6 +633,13 @@ class Resolver {
               type: "crush",
               bits: this.num(f.bits, "bits", [1, 16], 16),
               rate: this.num(f.rate, "rate", [100, 192000], 0),
+            };
+          case "comb":
+            return {
+              type: "comb",
+              freq: this.param(f.freq, "freq", "freq", [20, 20000], 500),
+              feedback: this.num(f.feedback, "feedback", [-0.98, 0.98], 0.7),
+              mix: this.num(f.mix, "mix", [0, 1], 0.5),
             };
           case "delay":
             return {
@@ -633,7 +701,7 @@ class Resolver {
       index,
       name: (raw.name as string | undefined) ?? `layer${index + 1}`,
       wave,
-      freq: this.param(raw.freq, "freq", "freq", [1, 24000], wave === "chipnoise" ? 8000 : 440),
+      freq: this.param(raw.freq, "freq", "freq", [0.1, 24000], wave === "chipnoise" ? 8000 : wave === "dust" ? 20 : 440),
       duty: this.param(raw.duty, "duty", "plain", [0.01, 0.99], 0.25),
       start: this.num(raw.start, "start", [0, MAX_SECONDS], 0),
       length:
@@ -681,6 +749,7 @@ class Resolver {
         interval: this.num(rep.interval, "interval", [0.005, MAX_SECONDS]),
         gain: this.num(rep.gain, "gain", [-48, 12], 0),
         pitch: this.num(rep.pitch, "pitch", [-24, 24], 0),
+        ratio: this.num(rep.ratio, "ratio", [0.2, 5], 1),
       })) as Layer["repeat"];
     this.path.length = 0;
     return layer;
@@ -700,7 +769,7 @@ export function resolveSfx(spec: SfxSpec, variation = 1): Sfx {
     layers: Record<string, unknown>[];
     master: Record<string, unknown>;
   };
-  const r = new Resolver();
+  const r = new Resolver(seed, v);
   const category = spec.category ?? "other";
   const layers = rolled.layers.map((l, i) => r.layer(l, i));
   r.path.push("master");
@@ -717,7 +786,15 @@ export function resolveSfx(spec: SfxSpec, variation = 1): Sfx {
       limit: lv.limit === true,
     },
   };
-  return { category, variation: v, variations: count, seed, layers, master };
+  r.path.length = 0;
+  const loopRaw = roll(spec.loop, seed, v, "loop");
+  const loop =
+    loopRaw === true
+      ? { crossfade: 0.5 }
+      : typeof loopRaw === "object" && loopRaw !== null
+        ? { crossfade: r.num((loopRaw as { crossfade?: unknown }).crossfade, "loop.crossfade", [0.005, 5], 0.5) }
+        : null;
+  return { category, variation: v, variations: count, seed, layers, master, loop };
 }
 
 /** Finds a layer by name (case-insensitive) or index. */

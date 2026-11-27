@@ -1,5 +1,5 @@
 /** Renders a resolved sfx to mono samples: layers → layer fx → mix → master fx → level. */
-import { loudnessMax } from "./analysis.ts";
+import { LOOP_LOUDNESS_WINDOW, LOUDNESS_WINDOW, loudnessMax } from "./analysis.ts";
 import { applyFx, dcBlock, fxTail, limit, peak, scale, series, trimTail } from "./dsp.ts";
 import { dbToGain, gainToDb } from "./notes.ts";
 import { MAX_SECONDS, mixSeed, resolveSfx, rng, type Env, type Layer, type Sfx, type SfxSpec, type Wave } from "./sfx.ts";
@@ -33,6 +33,8 @@ export interface Rendered {
   /** Max gain reduction by the limiter, dB (0 = not used). */
   limiterDb: number;
   layers: LayerInfo[];
+  /** Seamless loop, in seconds; the samples are exactly one loop long. null for a one-shot. */
+  loop: { length: number; crossfade: number } | null;
 }
 
 const TONAL: readonly Wave[] = ["sine", "triangle", "saw", "square", "pulse"];
@@ -176,6 +178,7 @@ function renderLayerOnce(l: Layer, sfx: Sfx, sr: number, extraPitch: number, pla
     }
   } else {
     let held = 0;
+    const dustDecay = Math.exp(-1 / (0.0008 * sr));
     let ph = 1;
     let lfsr = 1;
     let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
@@ -222,6 +225,17 @@ function renderLayerOnce(l: Layer, sfx: Sfx, sr: number, extraPitch: number, pla
           out[i] = lfsr & 1 ? 0.7 : -0.7;
           break;
         }
+        case "dust": {
+          // Random crackles, freq per second on average: each is a ~1 ms burst of noise; mostly soft, a few loud.
+          const rate = freq[i] * Math.pow(2, st[i] / 12);
+          if (random() < rate / sr) {
+            const r = random();
+            held = Math.max(held, 0.1 + 0.9 * r * r);
+          }
+          out[i] = w * held;
+          held *= dustDecay;
+          break;
+        }
       }
     }
   }
@@ -246,14 +260,26 @@ interface Placed {
   data: Float32Array;
 }
 
+/** Start times of the plays of a repeat, from the layer start: gaps interval, interval·ratio, interval·ratio², … */
+export function repeatTimes(rep: NonNullable<Layer["repeat"]>): number[] {
+  const out: number[] = [];
+  for (let k = 0; k < rep.times; k++) {
+    out.push(rep.ratio === 1 ? k * rep.interval : (rep.interval * (Math.pow(rep.ratio, k) - 1)) / (rep.ratio - 1));
+  }
+  return out;
+}
+
 function renderLayer(l: Layer, sfx: Sfx, sr: number): Placed[] {
   const rep = l.repeat;
   if (!rep) return [{ layer: l.index, offset: Math.round(l.start * sr), data: renderLayerOnce(l, sfx, sr, 0, 0) }];
   const out: Placed[] = [];
+  const times = repeatTimes(rep);
   for (let k = 0; k < rep.times; k++) {
+    const at = times[k];
+    if (l.start + at > MAX_SECONDS) break;
     const data = renderLayerOnce(l, sfx, sr, k * rep.pitch, k);
     if (rep.gain) scale(data, dbToGain(k * rep.gain));
-    out.push({ layer: l.index, offset: Math.round((l.start + k * rep.interval) * sr), data });
+    out.push({ layer: l.index, offset: Math.round((l.start + at) * sr), data });
   }
   return out;
 }
@@ -268,10 +294,35 @@ function mixdown(parts: readonly Placed[], length: number, include: (layer: numb
   return mix;
 }
 
+/**
+ * Folds a render into a seamless loop of L samples: the X samples that play after the loop end are
+ * blended (equal power) into the first X samples, so the end flows into the start.
+ */
+export function seamLoop(y: Float32Array, L: number, X: number): Float32Array {
+  const z = new Float32Array(L);
+  z.set(y.subarray(0, Math.min(L, y.length)));
+  for (let i = 0; i < X && i < L; i++) {
+    const a = ((i + 0.5) / X) * (Math.PI / 2);
+    z[i] = (y[i] ?? 0) * Math.sin(a) + (y[L + i] ?? 0) * Math.cos(a);
+  }
+  return z;
+}
+
 export function render(sfx: Sfx, opts: RenderOptions = {}): Rendered {
   const sr = opts.sampleRate ?? DEFAULT_RATE;
   const mute = new Set(opts.mute ?? []);
-  const active = sfx.layers.filter((l) => !l.mute);
+  let active = sfx.layers.filter((l) => !l.mute);
+  const gateEnd = active.reduce((m, l) => Math.max(m, l.start + l.length), 0);
+
+  // Loops: the loop is as long as the longest gate; layers that reach it play on for the crossfade.
+  let loop: Rendered["loop"] = null;
+  if (sfx.loop) {
+    const seconds = Math.max(0.05, Math.min(gateEnd, MAX_SECONDS - 0.01));
+    const crossfade = Math.min(sfx.loop.crossfade, seconds / 2);
+    loop = { length: seconds, crossfade };
+    active = active.map((l) => (l.start + l.length >= gateEnd - 1e-6 ? { ...l, length: l.length + crossfade } : l));
+  }
+
   const parts = active.flatMap((l) => renderLayer(l, sfx, sr));
   const body = parts.reduce((m, p) => Math.max(m, p.offset + p.data.length), 1);
   const length = Math.min(Math.round(MAX_SECONDS * sr), body + Math.round(fxTail(sfx.master.fx) * sr));
@@ -279,11 +330,10 @@ export function render(sfx: Sfx, opts: RenderOptions = {}): Rendered {
   const finish = (mix: Float32Array) => {
     applyFx(mix, sr, sfx.master.fx, 0);
     dcBlock(mix, sr);
-    return mix;
+    return loop ? seamLoop(mix, Math.round(loop.length * sr), Math.round(loop.crossfade * sr)) : mix;
   };
   let full = finish(mixdown(parts, length, () => true));
-  const minLen = active.reduce((m, l) => Math.max(m, l.start + l.length), 0);
-  full = trimTail(full, sr, minLen);
+  if (!loop) full = trimTail(full, sr, gateEnd);
   let out = full;
   if (mute.size) out = finish(mixdown(parts, length, (i) => !mute.has(i))).slice(0, full.length);
 
@@ -291,7 +341,7 @@ export function render(sfx: Sfx, opts: RenderOptions = {}): Rendered {
   const { level } = sfx.master;
   const p = peak(full);
   const peakDb = gainToDb(p);
-  const lufs = loudnessMax(full, sr);
+  const lufs = loudnessMax(full, sr, loop ? LOOP_LOUDNESS_WINDOW : LOUDNESS_WINDOW);
   let gainDb = sfx.master.gain;
   let shortfallDb = 0;
   let useLimiter = false;
@@ -331,11 +381,12 @@ export function render(sfx: Sfx, opts: RenderOptions = {}): Rendered {
     samples: out,
     sampleRate: sr,
     gainDb,
-    loudness: loudnessMax(full, sr),
+    loudness: loudnessMax(full, sr, loop ? LOOP_LOUDNESS_WINDOW : LOUDNESS_WINDOW),
     peakDb: gainToDb(peak(full)),
     shortfallDb,
     limiterDb,
     layers,
+    loop,
   };
 }
 

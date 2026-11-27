@@ -190,6 +190,7 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
           category: sfx.category,
           notes: doc.spec.notes ?? "",
           variations: sfx.variations,
+          loop: sfx.loop !== null,
           layers: layerNames(doc.spec).map((n, i) => ({
             name: n,
             wave: typeof doc.spec.layers[i].wave === "string" ? doc.spec.layers[i].wave : "pick",
@@ -219,7 +220,7 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
         const data = cached(key, () => {
           const r = render(resolveSfx(doc.spec, v), { mute });
           return p === "/api/render.wav"
-            ? encodeWav(r.samples, r.sampleRate, 16)
+            ? encodeWav(r.samples, r.sampleRate, 16, { loop: r.loop !== null })
             : renderStrip(r.samples, r.sampleRate, Number(url.searchParams.get("w")) || 900);
         });
         res.writeHead(200, { "Content-Type": p.endsWith(".wav") ? "audio/wav" : "image/png", "Cache-Control": "no-store" });

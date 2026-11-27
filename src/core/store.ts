@@ -31,6 +31,7 @@ export interface SoundSummary {
   category?: string;
   layers?: number;
   variations?: number;
+  loop?: boolean;
   notes?: string;
   updated?: string;
   error?: string;
@@ -282,6 +283,7 @@ export class Workspace {
               category: j.category,
               layers: Array.isArray(j.layers) ? j.layers.length : undefined,
               variations: j.variations ?? 1,
+              loop: j.loop ? true : undefined,
               notes: typeof j.notes === "string" ? j.notes : undefined,
               updated: j.updated,
             });
