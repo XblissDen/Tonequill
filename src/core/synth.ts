@@ -163,6 +163,8 @@ function renderLayerOnce(l: Layer, sfx: Sfx, sr: number, extraPitch: number, pla
       out[i] = hermite(x, p);
       p += dir * base * Math.pow(2, st[i] / 12);
     }
+  } else if (l.wave === "string") {
+    renderString(out, nc, sr, freq, st, l.string!, random);
   } else if (TONAL.includes(l.wave as Wave)) {
     const voices = l.unison?.voices ?? 1;
     const ratios: number[] = [];
@@ -294,6 +296,82 @@ export function repeatTimes(rep: NonNullable<Layer["repeat"]>): number[] {
     out.push(rep.ratio === 1 ? k * rep.interval : (rep.interval * (Math.pow(rep.ratio, k) - 1)) / (rep.ratio - 1));
   }
   return out;
+}
+
+/**
+ * Karplus-Strong plucked string (with Jaffe-Smith extensions): a delay line one period long, fed with
+ * a burst of noise (the pluck), loses a little high end and energy every trip. brightness sets the loss
+ * filter and the pluck's tone, decay the time to -60 dB, pick the pluck position (a comb that thins out
+ * harmonics). The delay is read at a fractional position (Hermite), so pitch is exact and may move.
+ */
+function renderString(
+  out: Float32Array,
+  n: number,
+  sr: number,
+  freq: Float32Array,
+  st: Float32Array,
+  ks: NonNullable<Layer["string"]>,
+  random: () => number,
+): void {
+  const size = 1 << Math.ceil(Math.log2(sr / 20 + 8));
+  const mask = size - 1;
+  const buf = new Float32Array(size);
+  // Loss filter y = (1 - S)·x[n] + S·x[n-1]: S 0.5 is the darkest, small S keeps the highs.
+  const S0 = 0.5 - 0.47 * ks.brightness;
+  let S = S0;
+  const f0 = freq[0] * Math.pow(2, st[0] / 12);
+  const period = Math.max(2, Math.round(sr / Math.max(20, f0)));
+  // The pluck: one period of noise, low-passed (duller for low brightness) and combed by the pick position.
+  const exc = new Float32Array(period);
+  const a = 0.15 + 0.85 * ks.brightness;
+  let lp = 0;
+  for (let k = 0; k < period; k++) {
+    lp += a * (random() * 2 - 1 - lp);
+    exc[k] = lp;
+  }
+  const p = Math.round(ks.pick * period);
+  if (p > 0) for (let k = period - 1; k >= p; k--) exc[k] -= exc[k - p];
+  let mean = 0;
+  for (const v of exc) mean += v / period;
+  let pk = 0;
+  for (let k = 0; k < period; k++) pk = Math.max(pk, Math.abs((exc[k] -= mean)));
+  if (pk > 0) for (let k = 0; k < period; k++) exc[k] /= pk;
+
+  let prev = 0;
+  let lastF = -1;
+  let g = 0;
+  for (let i = 0; i < n; i++) {
+    const f = Math.max(20, freq[i] * Math.pow(2, st[i] / 12));
+    if (f !== lastF) {
+      // Loss per trip so the fundamental falls 60 dB in decay seconds. The loss filter alone may take
+      // more than that from high notes; then it is made brighter for this pitch (smaller S, Jaffe-Smith
+      // decay stretching) and g stays ≤ 1, so the loop stays stable. Overtones still fade faster.
+      const rho = Math.pow(10, -3 / (ks.decay * f));
+      const oneMinusCos = 1 - Math.cos((2 * Math.PI * f) / sr);
+      const h = (s: number) => Math.sqrt(1 - 2 * s * (1 - s) * oneMinusCos);
+      S = S0;
+      if (h(S0) < rho) S = (1 - Math.sqrt(Math.max(0, 1 - (2 * (1 - rho * rho)) / oneMinusCos))) / 2;
+      g = Math.min(1, rho / h(S));
+      lastF = f;
+    }
+    const d = Math.min(size - 4, Math.max(2, sr / f - S));
+    // Hermite read at i - d.
+    const pos = i - d;
+    const j = Math.floor(pos);
+    const t = pos - j;
+    const xm1 = buf[(j - 1) & mask];
+    const x0 = buf[j & mask];
+    const x1 = buf[(j + 1) & mask];
+    const x2 = buf[(j + 2) & mask];
+    const c1 = 0.5 * (x1 - xm1);
+    const c2 = xm1 - 2.5 * x0 + 2 * x1 - 0.5 * x2;
+    const c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
+    const y = ((c3 * t + c2) * t + c1) * t + x0;
+    const v = g * ((1 - S) * y + S * prev) + (i < period ? exc[i] : 0);
+    prev = y;
+    buf[i & mask] = v;
+    out[i] = v * 0.5;
+  }
 }
 
 function renderLayer(l: Layer, sfx: Sfx, sr: number): Placed[] {

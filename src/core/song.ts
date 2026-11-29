@@ -12,7 +12,7 @@ import { KITS, MELODIC, type KitHit } from "./instruments.ts";
 import { freqToMidi, isNote, noteToMidi } from "./notes.ts";
 import { PRESETS } from "./presets.ts";
 import { RECIPES } from "./recipes.ts";
-import { formatZodError, parseSpec, resolveSfx, zFx, zLayer, zMaster, type Fx, type LayerSpec, type Sfx, type SfxSpec } from "./sfx.ts";
+import { formatZodError, mixSeed, parseSpec, resolveSfx, rng, zFx, zLayer, zMaster, type Fx, type LayerSpec, type Sfx, type SfxSpec } from "./sfx.ts";
 import { parseKey, type Key } from "./theory.ts";
 
 export const MUSIC_TARGET = -18;
@@ -45,10 +45,18 @@ export const zInstrument = z
     poly: z.boolean().optional().describe("Let notes ring over each other (default: a new note cuts the last, except pads, plucks, bells, keys, organ)."),
     glide: z.number().min(0.005).max(4).optional().describe('Seconds a "~" glide takes (default: one step).'),
     arpRate: z.number().min(1).max(120).optional().describe('Notes per second of a "," arpeggio (default 30, NES-style).'),
+    humanize: z.lazy(() => zHumanize).optional().describe("This instrument's own humanize (overrides the song's)."),
   })
   .strict();
 
 const zLine = z.union([z.string(), z.array(z.string()).min(1)]);
+
+const zHumanize = z
+  .object({
+    time: z.number().min(0).max(40).optional().describe("± ms of random timing per note (5–12 feels played; tight drums 3–6)."),
+    velocity: z.number().min(0).max(12).optional().describe("± dB of random level per note (1–3)."),
+  })
+  .strict();
 
 const zLoop = z
   .union([z.boolean(), z.number().int().min(0)])
@@ -92,6 +100,7 @@ export const zSongSpec = z
     patterns: z.record(z.string(), z.record(z.string(), zLine)),
     sequence: z.array(z.string()).min(1).max(512).describe("Pattern names in play order."),
     loop: zLoop,
+    humanize: zHumanize.optional().describe("Small random timing and level changes per note, so parts sound played rather than sequenced (off by default)."),
     stems: z
       .record(z.string(), z.array(z.string()).min(1))
       .optional()
@@ -130,6 +139,8 @@ export interface NoteEvent {
   arp: boolean;
   /** Legato glides inside the note: at seconds from its start, slide to a MIDI note over glide seconds. */
   bends: { at: number; to: number; glide: number }[];
+  /** Humanize: seconds the note is played early (-) or late (+); the written time stays on the grid. */
+  nudge: number;
   /** Bar (0-based) and step within it, for messages. */
   bar: number;
   barStep: number;
@@ -603,6 +614,7 @@ export function resolveSong(spec: SongSpec, sounds?: SoundLibrary, clip: string 
               velocity: t.velocity,
               arp: t.arp,
               bends: [],
+              nudge: 0,
               bar: bar + bi,
               barStep: ti,
             };
@@ -628,6 +640,19 @@ export function resolveSong(spec: SongSpec, sounds?: SoundLibrary, clip: string 
   }
   if (spec.master?.level?.target === undefined) master.level.target = MUSIC_TARGET;
 
+  // Humanize: each channel rolls its own small offsets, note by note, from the song seed.
+  for (const n of names) {
+    const h = spec.instruments[n].humanize ?? spec.humanize;
+    if (!h || (!h.time && !h.velocity)) continue;
+    const random = rng(mixSeed(seed, "humanize", n));
+    for (const e of events) {
+      if (e.channel !== n) continue;
+      const dt = ((random() * 2 - 1) * (h.time ?? 0)) / 1000;
+      const dv = (random() * 2 - 1) * (h.velocity ?? 0);
+      e.nudge = Math.max(-e.time, dt);
+      e.velocity += dv;
+    }
+  }
   events.sort((a, b) => a.time - b.time || a.channel.localeCompare(b.channel));
   const loopSection = loopIndex === null ? null : sections[loopIndex];
   return {
@@ -709,7 +734,7 @@ export function songDocFromJSON(json: unknown, sounds: SoundLibrary = new Map())
 export function songDocToJSON(doc: SongDoc): Record<string, unknown> {
   const s = doc.spec;
   const out: Record<string, unknown> = { tonequill: 1, kind: "song" };
-  for (const k of ["notes", "tempo", "beats", "steps", "swing", "stereo", "key", "seed", "loop"] as const) if (s[k] !== undefined) out[k] = s[k];
+  for (const k of ["notes", "tempo", "beats", "steps", "swing", "stereo", "key", "seed", "loop", "humanize"] as const) if (s[k] !== undefined) out[k] = s[k];
   out.instruments = s.instruments;
   out.patterns = s.patterns;
   out.sequence = s.sequence;

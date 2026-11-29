@@ -304,7 +304,7 @@ const zSongInput = z
     seed: z.number().int().optional(),
     instruments: z
       .record(z.string(), z.record(z.string(), z.unknown()))
-      .describe(`name → {preset}, {layers}, {drums} or {sound} (a workspace sound effect), plus transpose, fx, gain, pan (-1…1), poly. Presets: ${[...Object.keys(MELODIC), ...Object.keys(KITS)].join(", ")}.`),
+      .describe(`name → {preset}, {layers}, {drums} or {sound} (a workspace sound effect), plus transpose, fx, gain, pan (-1…1), poly, humanize. Presets: ${[...Object.keys(MELODIC), ...Object.keys(KITS)].join(", ")}.`),
     patterns: z
       .record(z.string(), z.record(z.string(), z.union([z.string(), z.array(z.string())])))
       .describe(
@@ -312,6 +312,7 @@ const zSongInput = z
       ),
     sequence: z.array(z.string()).describe("Pattern names in play order."),
     loop: z.union([z.boolean(), z.number().int()]).optional().describe("Sequence index the loop restarts at (default 0); false = no loop."),
+    humanize: z.record(z.string(), z.number()).optional().describe("{time: ± ms, velocity: ± dB} random per note; also per instrument."),
     stems: z.record(z.string(), z.array(z.string())).optional().describe("Adaptive music: stem → instruments (guide topic adaptive)."),
     intensity: z.record(z.string(), z.array(z.string())).optional().describe("Intensity level → stems that play, calm to intense."),
     clips: z.record(z.string(), z.record(z.string(), z.unknown())).optional().describe("Clip name → {sequence, loop, next}: sections to switch between."),

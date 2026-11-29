@@ -36,7 +36,8 @@ Values: a number, breakpoints [[t, v], [t, v, curve], …] with t in seconds fro
 Random per variation: {"rand": [min, max]} or {"pick": [a, b, c]} anywhere a value goes (also inside points, and "wave": {"pick": [...]}). Each variation rolls them with its own seed; rolls are stable per JSON path, so the same {"rand"} written in two layers gives two different values. To move layers together (e.g. resonances excited by the same pulses), use fixed values and vary master.pitch.
 
 Layer fields:
-- wave: sine | triangle | saw | square | pulse | noise | pink | brown | chipnoise | metal | dust
+- wave: sine | triangle | saw | square | pulse | noise | pink | brown | chipnoise | metal | dust | string
+- string {decay s to -60 dB (1.5), brightness 0–1 (0.5), pick 0–0.5 (0.15)}: wave "string" only; without length it plays for its decay
 - or sample: a recorded WAV from the workspace samples/ folder instead of wave and freq (topic samples)
 - freq (default 440; chipnoise 8000; dust 20 = crackles per second), duty (pulse width, default 0.25), pitch (semitones), start (s)
 - length: gate in seconds. attack → hold → decay → sustain happen inside the gate; release starts at its end. Percussive layers (sustain 0): leave length out, it becomes attack + hold + decay; a shorter length cuts the decay (audit warns). Held layers (sustain > 0) need it.
@@ -64,6 +65,7 @@ Output is mono (engines position mono sounds in 2D/3D), trimmed after the tail f
 - pink: softer, natural (wind, whoosh, rain). brown: deep rumble (explosions, thunder, engines).
 - chipnoise: retro noise; freq = new random values per second. 15000+ = hiss, 3000 = crunch, 400 = rough crackle. Sweep freq down for retro explosions.
 - metal: tonal 1-bit noise at freq: retro metallic hits, robot voices, glitches.
+- string: a plucked string (Karplus-Strong physical model) at freq: guitar, harp, koto, pizzicato, plucked wire, a twang. decay = how long it rings (0.3 pizzicato, 2–4 guitar and harp); brightness 0.1–0.3 nylon, felt, dull wire, 0.7–1 steel, harpsichord; pick 0.1 near the bridge (twangy, thin), 0.4–0.5 the middle (round). It follows freq points and vibrato (bends, slides). Each variation plucks a little differently.
 - dust: random crackles, freq = how many per second (each a ~1 ms burst; mostly soft, some loud). Filter it: bandpass 3–4 kHz = fire crackle, highpass 2.5 kHz = rain drops, bandpass q 5 = drops ringing on a surface, thousands per second through a bandpass = gravel or snow crunch (particles colliding), 1–2 per second lowpassed = pops.
 
 Shaping:
@@ -215,7 +217,7 @@ export format "godot-randomizer" writes the WAV variations plus <name>.tres, an 
 Other engines: export "wav" (one file per variation: name_1.wav, name_2.wav, …) and pick one at random on play; songs also export "midi" for a DAW.`,
 
   music: `# Music (songs)
-Songs are *.song.json: instruments, patterns written as rows of steps (like a tracker), and a sequence. create_song (a demo: chip-adventure, village, dungeon, victory; or a spec), edit_song, get_song; render_preview shows the piano roll; export "wav" (with loop points) or "midi".
+Songs are *.song.json: instruments, patterns written as rows of steps (like a tracker), and a sequence. create_song (a demo: chip-adventure, village, dungeon, victory, lullaby, adaptive-overworld; or a spec), edit_song, get_song; render_preview shows the piano roll; export "wav" (with loop points) or "midi".
 
 Workflow for game music:
 1. Brief: where it plays (title, overworld, town, dungeon, battle, boss, shop, victory or game-over jingle), how long players stay there, mood, style (chiptune: chip-* instruments; synth; soft keys and pads).
@@ -234,7 +236,8 @@ Format:
 - A bar has beats × steps tokens: 16 by default (sixteenth notes; 4 steps = 1 beat). Write each line as an array with one string per bar (or bars split by "|"). Miscounted bars are rejected with the bar number; every line in a pattern needs the same number of bars.
 - Melodic tokens: a note "C4" (middle C; "F#5", "Bb3"), a chord "C4+E4+G4", an arpeggio "C4,E4,G4" (one voice cycling the notes very fast, like the NES; "-" keeps it going), a glide "~E4" (the sounding note slides to E4 without a new attack: portamento, swoops, falls), "-" holds the previous note (C4 - - - = one beat), "." rest. Drums: kit keys (k kick, s snare, h closed hat, o open hat, c crash), "k+h" together, "." rest. Suffix "!" accent (+4 dB), "?" soft (-8 dB, ghost notes, gentle hats).
 - An instrument missing from a pattern is silent there. A "-" at the start of a pattern continues the note from the previous one.
-- instruments: {"preset": …}, or {"layers": [sfx layers designed at C4]}, or {"drums": {"k": {"recipe": "kick"}, "h": {"recipe": "hihat-closed", "gain": -10}, …}}, plus transpose (semitones), gain (dB), pan (-1…1), fx (channel effects: delay, reverb, lowpass…), poly (notes ring over each other), glide (seconds a "~" slide takes, default one step), arpRate (arpeggio notes per second, default 30).
+- instruments: {"preset": …}, or {"layers": [sfx layers designed at C4]}, or {"drums": {"k": {"recipe": "kick"}, "h": {"recipe": "hihat-closed", "gain": -10}, …}}, plus transpose (semitones), gain (dB), pan (-1…1), fx (channel effects: delay, reverb, lowpass…), poly (notes ring over each other), glide (seconds a "~" slide takes, default one step), arpRate (arpeggio notes per second, default 30), humanize (this instrument's own).
+- humanize: {"time": ± ms, "velocity": ± dB} random per note, so parts sound played instead of sequenced: 6–12 ms and 1–3 dB for acoustic parts (guitar, harp, keys, strings), 3–6 ms for drums, none for tight chiptune. Only the sound moves: chords, the piano roll and MIDI stay on the grid.
 - Workspace sounds: a kit hit {"sound": "drums/kick", "gain": -2} plays that sound effect as designed (its variations alternate hit by hit); an instrument {"sound": "synth/pluck"} plays it as a melodic instrument, transposed from its first fixed freq (or root) and with its master fx as channel fx. Links are live: edit_sfx on the sound changes every song using it, rename updates them.
 - key: notes outside it are flagged (with bar and step); "C chromatic" turns the check off. master: fx on everything, level target (default -18 LUFS over 3 s), pitch (transposes all melodic parts).
 - loop: the sequence index where the loop restarts: 0 (default) loops everything, 1 after a one-pattern intro, false for jingles. Ringing past the end is folded into the loop start, as a real repeat would.
@@ -243,11 +246,13 @@ Format:
 Instruments:
 - Chip: chip-lead (25% pulse, delayed vibrato), chip-square (hollow, harmony), chip-arp (thin, fast arpeggios), chip-bass (NES triangle), chip-kit (noise drums).
 - Synth and keys: saw-lead, synth-bass, sub-bass, soft-pad (slow chords), pluck, fm-bell, fm-epiano, organ, synth-kit (drums from the percussion recipes).
+- Acoustic: guitar, harp (rings on), pizzicato (short), pluck-bass (plucked string models: a held note rings while written, so write holds to let it ring), marimba, music-box (ring on their own), strings (ensemble pad and long melodies).
 - Write notes where they should sound: bass C2–C3, chip leads C5–C6, keys and plucks C4–C5, pads C3–C5. Below E1 is inaudible on small speakers; transpose moves a whole part.
 
 Mood → tempo · key · progression · texture:
 - Heroic overworld: 120–150 · major · I–V–vi–IV, I–IV–V–I · bright lead, driving bass, full drums.
-- Town, menu, cozy: 80–100 · major or lydian · I–vi–IV–V, I–IV–I–V · plucks, keys, soft hats; swing 0.25 for a shop.
+- Town, menu, cozy: 80–100 · major or lydian · I–vi–IV–V, I–IV–I–V · plucks, guitar, keys, soft hats; swing 0.25 for a shop.
+- Lullaby, memory, credits: 70–90 in 3/4 (beats 3) · major · I–V–vi–IV · music-box melody, harp arpeggios, a quiet strings pad; humanize (demo: lullaby).
 - Cave, dungeon, mystery: 70–95 · minor, dorian or harmonic minor · i–VI–iv–V, i–VII–VI–VII · pads, sparse bells, heartbeat kick.
 - Stealth, tension: 90–120 · minor or phrygian · a one-note bass ostinato, i–bII · few notes, lots of space.
 - Battle: 140–180 · minor · i–VI–III–VII, i–VII–VI–V (harmonic minor) · eighth-note bass, snare on 2 and 4, busy lead.

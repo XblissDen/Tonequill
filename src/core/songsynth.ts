@@ -139,8 +139,8 @@ function renderChannels(song: Song, sr: number): Map<string, Bus> {
     const evs = song.events.filter((e) => e.channel === inst.name);
     let count = 0;
     evs.forEach((ev, k) => {
-      const at = Math.round(ev.time * sr);
-      const next = !inst.poly && k + 1 < evs.length ? Math.round(evs[k + 1].time * sr) : null;
+      const at = Math.round((ev.time + ev.nudge) * sr);
+      const next = !inst.poly && k + 1 < evs.length ? Math.round((evs[k + 1].time + evs[k + 1].nudge) * sr) : null;
       const gain = dbToGain(ev.velocity);
       const variation = inst.random ? (count % 8) + 1 : 1;
       count++;

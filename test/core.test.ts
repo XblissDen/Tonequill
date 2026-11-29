@@ -21,6 +21,7 @@ import { buildSongReport, harmonyText, songHeadline } from "../src/core/songrepo
 import { renderClips, renderSong, renderSongSpec } from "../src/core/songsynth.ts";
 import { inKey, noteName, parseKey } from "../src/core/theory.ts";
 import { Workspace } from "../src/core/store.ts";
+import { MELODIC } from "../src/core/instruments.ts";
 import { sampleRefs, setSampleSource, type SampleData } from "../src/core/samples.ts";
 import { writeFile, mkdir } from "node:fs/promises";
 
@@ -372,6 +373,7 @@ test("demo songs: expected harmony, no audit errors or warnings", () => {
     dungeon: "Am (i) · F (VI) · Dm (iv) · E (V)",
     victory: "C (I) · G7 → C (V7 → I)",
     "adaptive-overworld": "C (I) · Am (vi) · F (IV) · G (V)",
+    lullaby: "F (I) · C/E (V) · Dm (vi) · Bb (IV) · F (I) · C (V) · Bb (IV) · C7 (V7)",
   };
   for (const [name, spec] of Object.entries(SONG_PRESETS)) {
     const rep = buildSongReport(parseSongSpec(structuredClone(spec)));
@@ -471,6 +473,84 @@ test("songs play workspace sounds: live links, root from the sound, rename follo
   await ws.remove("synth/pluck");
   await assert.rejects(ws.loadSong("music/theme"), /no sound effect "synth\/pluck"/);
   await rm(dir, { recursive: true, force: true });
+});
+
+// ---------- plucked strings, instruments, humanize ----------
+
+/** Frequency from the autocorrelation peak near f0 (parabolic refinement), over from…from+0.3 s. */
+function acPitch(x: Float32Array, sr: number, f0: number, from = 0.3): number {
+  const a = Math.round(from * sr);
+  const n = Math.round(0.3 * sr);
+  const ac = (lag: number) => {
+    let sum = 0;
+    for (let i = a; i < a + n; i++) sum += x[i] * x[i + lag];
+    return sum;
+  };
+  let best = Math.floor(sr / (f0 * 1.06));
+  let bv = -Infinity;
+  for (let lag = best; lag <= Math.ceil(sr / (f0 / 1.06)); lag++) {
+    const v = ac(lag);
+    if (v > bv) [bv, best] = [v, lag];
+  }
+  const y0 = ac(best - 1);
+  const y2 = ac(best + 1);
+  return sr / (best + (y0 - y2) / (2 * (y0 - 2 * bv + y2)));
+}
+
+test("string: in tune across the range, rings for its decay, plays its decay without a length", () => {
+  const level = (x: Float32Array, t: number) => {
+    let e = 0;
+    for (let i = Math.round(t * 44100); i < Math.round((t + 0.05) * 44100); i++) e += x[i] * x[i];
+    return 10 * Math.log10(e + 1e-20);
+  };
+  for (const note of ["E2", "A3", "A4", "A6"]) {
+    for (const brightness of [0.1, 0.9]) {
+      const r = renderSpec({ category: "ui", layers: [{ wave: "string", freq: note, string: { decay: 2, brightness } }], master: { level: { mode: "off" } } });
+      const cents = 1200 * Math.log2(acPitch(r.samples, r.sampleRate, noteToFreq(note)) / noteToFreq(note));
+      assert.ok(Math.abs(cents) < 2, `${note} b${brightness}: ${cents.toFixed(2)} cents`);
+      const drop = level(r.samples, 0.2) - level(r.samples, 1.2);
+      assert.ok(drop > 24 && drop < 42, `${note} b${brightness}: ${drop.toFixed(1)} dB in a second (decay 2 s: about 30)`);
+      close(r.samples.length / r.sampleRate, 2, 0.15, "no length: plays for its decay");
+    }
+  }
+  const glide = renderSpec({ category: "ui", layers: [{ wave: "string", freq: [[0, "A3"], [0.3, "A3"], [0.4, "E4", "lin"]], length: 1 }], master: { level: { mode: "off" } } });
+  close(acPitch(glide.samples, 44100, 329.63, 0.5), 329.63, 1, "the string bends with freq");
+  assert.throws(() => parseSpec({ layers: [{ wave: "saw", length: 0.2, string: { decay: 1 } }] }), /string: applies to wave "string"/);
+});
+
+test("every melodic instrument plays a phrase cleanly", () => {
+  for (const name of Object.keys(MELODIC)) {
+    const low = name.includes("bass") ? ["C2", "E2", "G2", "C3"] : ["C4", "E4", "G4", "C5"];
+    const spec = parseSongSpec({
+      tempo: 110,
+      key: "C major",
+      instruments: { x: { preset: name } },
+      patterns: { A: { x: [`${low[0]} - - - ${low[1]} - - - ${low[2]} - - - ${low[3]} - - -`] } },
+      sequence: ["A"],
+    });
+    const rep = buildSongReport(spec);
+    const errors = rep.findings.filter((f) => f.level === "error");
+    assert.deepEqual(errors, [], name);
+    assert.ok(rep.render.channels[0].peakDb > -30, `${name} is audible: ${rep.render.channels[0].peakDb}`);
+  }
+});
+
+test("humanize: small, stable offsets per note; the written notes stay on the grid", () => {
+  const base = tinySong();
+  const tight = resolveSong(parseSongSpec(structuredClone(base)));
+  const loose = resolveSong(parseSongSpec({ ...structuredClone(base), humanize: { time: 10, velocity: 2 }, instruments: { lead: { preset: "chip-lead" }, drums: { preset: "chip-kit", humanize: { time: 3 } } } }));
+  assert.deepEqual(loose.events.map((e) => e.time), tight.events.map((e) => e.time), "written times unchanged");
+  const lead = loose.events.filter((e) => e.channel === "lead");
+  const drums = loose.events.filter((e) => e.channel === "drums");
+  assert.ok(lead.every((e) => Math.abs(e.nudge) <= 0.010 && Math.abs(e.velocity) <= 2), "within ±10 ms and ±2 dB");
+  assert.ok(lead.some((e) => Math.abs(e.nudge) > 0.002), "it moves notes");
+  assert.ok(drums.every((e) => Math.abs(e.nudge) <= 0.003 && e.velocity === tight.events.find((t) => t.channel === "drums" && t.step === e.step)!.velocity), "per-instrument override");
+  const again = resolveSong(parseSongSpec({ ...structuredClone(base), humanize: { time: 10, velocity: 2 }, instruments: { lead: { preset: "chip-lead" }, drums: { preset: "chip-kit", humanize: { time: 3 } } } }));
+  assert.deepEqual(again.events.map((e) => [e.nudge, e.velocity]), loose.events.map((e) => [e.nudge, e.velocity]), "deterministic");
+  assert.equal(harmonyText(loose), harmonyText(tight));
+  const a = renderSong(tight).samples;
+  const b = renderSong(loose).samples;
+  assert.ok(a.some((v, i) => Math.abs(v - b[i]) > 1e-3), "and it is heard");
 });
 
 // ---------- recorded samples ----------

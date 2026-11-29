@@ -28,7 +28,7 @@ function chordIn(song: Song, a: number, z: number): Chord | null {
   const w = new Float64Array(12);
   // The bass part is the channel with the lowest notes here; its bass note is the pitch it holds
   // longest (notes at the start count extra), not merely its lowest one.
-  const perChannel = new Map<string, { sum: number; n: number; w: Float64Array }>();
+  const perChannel = new Map<string, { sum: number; n: number; w: Float64Array; low: Float64Array }>();
   for (const e of song.events) {
     if (!e.midis.length) continue;
     const shift = shiftOf(song, e);
@@ -36,7 +36,7 @@ function chordIn(song: Song, a: number, z: number): Chord | null {
       const overlap = Math.min(z, sp.to) - Math.max(a, sp.from);
       if (overlap <= 0) continue;
       let c = perChannel.get(e.channel);
-      if (!c) perChannel.set(e.channel, (c = { sum: 0, n: 0, w: new Float64Array(12) }));
+      if (!c) perChannel.set(e.channel, (c = { sum: 0, n: 0, w: new Float64Array(12), low: new Float64Array(12).fill(Infinity) }));
       const m = sp.midi + shift;
       const p = ((m % 12) + 12) % 12;
       const weight = overlap * sp.weight;
@@ -44,6 +44,7 @@ function chordIn(song: Song, a: number, z: number): Chord | null {
       c.sum += m;
       c.n++;
       c.w[p] += weight * (Math.abs(sp.from - a) < 1e-6 ? 1.5 : 1);
+      c.low[p] = Math.min(c.low[p], m);
     }
   }
   let bass: number | null = null;
@@ -52,7 +53,11 @@ function chordIn(song: Song, a: number, z: number): Chord | null {
     const mean = c.sum / c.n;
     if (mean < lowestMean) {
       lowestMean = mean;
-      bass = c.w.indexOf(Math.max(...c.w));
+      // Held longest; between equally long ones (a block chord) the lowest note is the bass.
+      const top = Math.max(...c.w);
+      let pick = -1;
+      for (let p = 0; p < 12; p++) if (c.w[p] >= top * 0.999 && (pick < 0 || c.low[p] < c.low[pick])) pick = p;
+      bass = pick;
     }
   }
   return detectChord(w, bass, song.key);

@@ -145,6 +145,80 @@ export const MELODIC: Record<string, MelodicPreset> = {
     ],
     gain: 2,
   },
+  guitar: {
+    about: "Nylon-string guitar (plucked string model): warm; holds ring as long as the note is written.",
+    layers: [
+      {
+        name: "string",
+        wave: "string",
+        freq: "C4",
+        string: { decay: 3, brightness: 0.4, pick: 0.17 },
+        env: { attack: 0.001, sustain: 1, release: 0.15 },
+        fx: [{ type: "peak", freq: 200, gain: 3, q: 1.2 }],
+      },
+    ],
+    poly: true,
+  },
+  harp: {
+    about: "Harp: round plucked strings that ring on after the note; arpeggios and gentle melodies.",
+    layers: [{ name: "string", wave: "string", freq: "C4", string: { decay: 4, brightness: 0.3, pick: 0.45 }, env: { attack: 0.001, sustain: 1, release: 0.8 } }],
+    gain: -1,
+    poly: true,
+  },
+  pizzicato: {
+    about: "Plucked orchestral strings: short and dry; sneaky, comic or bouncy parts.",
+    layers: [{ name: "string", wave: "string", freq: "C4", string: { decay: 0.35, brightness: 0.45, pick: 0.2 }, env: { attack: 0.001, sustain: 1, release: 0.05 } }],
+    poly: true,
+  },
+  "pluck-bass": {
+    about: "Plucked bass string: round and woody, for acoustic and folk tracks.",
+    layers: [
+      {
+        name: "string",
+        wave: "string",
+        freq: "C4",
+        string: { decay: 2, brightness: 0.15, pick: 0.2 },
+        env: { attack: 0.001, sustain: 1, release: 0.06 },
+        fx: [{ type: "lowpass", cutoff: 1800 }],
+      },
+    ],
+    gain: 2,
+  },
+  marimba: {
+    about: "Marimba: a wooden bar with its partial two octaves up and a soft mallet; rings on its own.",
+    layers: [
+      { name: "bar", wave: "sine", freq: "C4", env: { attack: 0.001, decay: 0.5, sustain: 0, release: 0.05 } },
+      { name: "partial", wave: "sine", freq: "C4", pitch: 24, gain: -14, env: { attack: 0.001, decay: 0.07, sustain: 0, release: 0.02 } },
+      { name: "mallet", wave: "noise", env: { attack: 0, decay: 0.008, sustain: 0, release: 0.005 }, gain: -22, fx: [{ type: "lowpass", cutoff: 1500 }] },
+    ],
+    poly: true,
+  },
+  "music-box": {
+    about: "Music box: glassy plucked comb with a faint metallic overtone; lullabies, menus, memories.",
+    layers: [
+      { name: "tine", wave: "sine", freq: "C4", env: { attack: 0.001, decay: 1.6, sustain: 0, release: 0.1 } },
+      { name: "overtone", wave: "sine", freq: "C4", pitch: 28, gain: -16, env: { attack: 0.001, decay: 0.15, sustain: 0, release: 0.03 } },
+      { name: "click", wave: "noise", env: { attack: 0, decay: 0.004, sustain: 0, release: 0.003 }, gain: -24, fx: [{ type: "highpass", cutoff: 4000 }] },
+    ],
+    gain: -2,
+    poly: true,
+  },
+  strings: {
+    about: "String ensemble: slow, warm, slightly moving chords and long melodies.",
+    layers: [
+      {
+        name: "section",
+        wave: "saw",
+        freq: "C4",
+        unison: { voices: 5, detune: 14 },
+        vibrato: { rate: 5, depth: 0.07, delay: 0.35 },
+        env: { attack: 0.3, decay: 0.2, sustain: 0.85, release: 0.5 },
+        fx: [{ type: "lowpass", cutoff: 2600, q: 0.7 }],
+      },
+    ],
+    gain: -7,
+    poly: true,
+  },
   "synth-bass": {
     about: "Saw bass with a plucky filter envelope.",
     layers: [

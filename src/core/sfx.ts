@@ -15,7 +15,7 @@ export const MAX_SECONDS = 30;
 export const MAX_LAYERS = 12;
 export const MAX_VARIATIONS = 16;
 
-export const WAVES = ["sine", "triangle", "saw", "square", "pulse", "noise", "pink", "brown", "chipnoise", "metal", "dust"] as const;
+export const WAVES = ["sine", "triangle", "saw", "square", "pulse", "noise", "pink", "brown", "chipnoise", "metal", "dust", "string"] as const;
 export type Wave = (typeof WAVES)[number];
 export const NOISE_WAVES: readonly Wave[] = ["noise", "pink", "brown"];
 
@@ -201,10 +201,19 @@ export const zLayer = z
       .union([z.enum(WAVES), z.object({ pick: z.array(z.enum(WAVES)).min(1) }).strict()])
       .optional()
       .describe(
-        "sine, triangle, saw, square, pulse (duty), noise (white), pink, brown, chipnoise (sample-and-hold noise, freq = new values per second), metal (tonal 1-bit noise at pitch freq), dust (random single clicks, freq = clicks per second: crackle, rain, gravel). Not with sample.",
+        "sine, triangle, saw, square, pulse (duty), noise (white), pink, brown, chipnoise (sample-and-hold noise, freq = new values per second), metal (tonal 1-bit noise at pitch freq), dust (random single clicks, freq = clicks per second: crackle, rain, gravel), string (plucked string model at freq: guitar, harp, pizzicato; see string). Not with sample.",
       ),
     freq: zParam.optional().describe('Hz or note ("C5"). Default 440 (chipnoise 8000, dust 20). Ignored by noise/pink/brown.'),
     duty: zParam.optional().describe("Pulse width 0.05–0.95 (pulse only, default 0.25)."),
+    string: z
+      .object({
+        decay: zNum.optional().describe("Seconds the string rings down by 60 dB (default 1.5)."),
+        brightness: zNum.optional().describe("0 dull (nylon, felt) … 1 bright (steel, harpsichord); default 0.5."),
+        pick: zNum.optional().describe("Where it is plucked, 0–0.5 of the length: 0.1 near the bridge (thin, twangy), 0.5 the middle (round, hollow); default 0.15."),
+      })
+      .strict()
+      .optional()
+      .describe("wave string only. Without length it plays for its decay."),
     start: zNum.optional().describe("Seconds from the sound start (default 0)."),
     length: zNum
       .optional()
@@ -513,6 +522,8 @@ export interface Layer {
   name: string;
   /** "sample" plays a recording (see sample) instead of an oscillator or noise. */
   wave: Wave | "sample";
+  /** wave "string": Karplus-Strong plucked string. */
+  string?: { decay: number; brightness: number; pick: number };
   /** A recorded WAV: the part from…to (seconds into the file) is played, transposed by the pitch. */
   sample?: { name: string; from: number; to: number; reverse: boolean; loop: boolean };
   freq: Param;
@@ -728,6 +739,21 @@ class Resolver {
     const wave = isSample ? "sample" : (raw.wave as Wave);
     if (!isSample && !WAVES.includes(wave as Wave)) this.fail(`unknown wave "${String(wave)}"`, "wave");
     const sample = isSample ? this.sample(raw.sample) : undefined;
+    const strRaw = raw.string as Record<string, unknown> | undefined;
+    if (strRaw && wave !== "string") this.fail('applies to wave "string"', "string");
+    const str =
+      wave === "string"
+        ? (() => {
+            this.path.push("string");
+            const v = {
+              decay: this.num(strRaw?.decay, "decay", [0.02, 30], 1.5),
+              brightness: this.num(strRaw?.brightness, "brightness", [0, 1], 0.5),
+              pick: this.num(strRaw?.pick, "pick", [0, 0.5], 0.15),
+            };
+            this.path.pop();
+            return v;
+          })()
+        : undefined;
     const env = (raw.env ?? {}) as Record<string, unknown>;
     this.path.push("env");
     const e: Env = {
@@ -765,6 +791,8 @@ class Resolver {
           ? Math.max(0.001, e.attack + e.hold + e.decay)
           : raw.length === undefined && sample && !sample.loop
             ? Math.min(MAX_SECONDS, (sample.to - sample.from) / Math.pow(2, this.num(raw.pitch, "pitch", [-48, 48], 0) / 12))
+            : raw.length === undefined && str
+              ? str.decay
             : raw.length === undefined
               ? this.fail(
                   sample
@@ -779,6 +807,7 @@ class Resolver {
       fx: this.fx(raw.fx as unknown[] | undefined, "fx"),
       mute: raw.mute === true,
       ...(sample ? { sample } : {}),
+      ...(str ? { string: str } : {}),
     };
     if (vib)
       layer.vibrato = sub("vibrato", () => ({

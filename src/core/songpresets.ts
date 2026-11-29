@@ -140,6 +140,54 @@ export const SONG_PRESETS: Record<string, SongSpec> = {
   },
 };
 
+SONG_PRESETS.lullaby = {
+  notes: "Music-box lullaby in 3/4 (F major): music box melody, harp arpeggios, a soft string pad; humanized so it sounds played.",
+  tempo: 84,
+  beats: 3,
+  key: "F major",
+  humanize: { time: 8, velocity: 2 },
+  instruments: {
+    box: { preset: "music-box", pan: 0.15, fx: [{ type: "reverb", size: 0.6, mix: 0.25 }] },
+    harp: { preset: "harp", pan: -0.2, gain: 6 },
+    pad: { preset: "strings", gain: -13 },
+  },
+  patterns: {
+    A: {
+      box: [
+        "A5 - - - C6 - - - F5 - - -",
+        "G5 - - - E5 - - - C5 - - -",
+        "F5 - - - A5 - - - D6 - - -",
+        "C6 - - - Bb5 - - - A5 - G5 -",
+        "A5 - - - C6 - - - F6 - - -",
+        "E6 - - - D6 - - - C6 - - -",
+        "D6 - - - C6 - - - Bb5 - A5 -",
+        "G5 - - - - - - - . . . .",
+      ],
+      harp: [
+        "F3 - C4 - A4 - C5 - A4 - C4 -",
+        "E3 - C4 - G4 - C5 - G4 - C4 -",
+        "D3 - A3 - F4 - A4 - F4 - A3 -",
+        "Bb2 - F3 - D4 - F4 - D4 - F3 -",
+        "F3 - C4 - A4 - C5 - A4 - C4 -",
+        "C3 - G3 - E4 - G4 - E4 - G3 -",
+        "Bb2 - F3 - D4 - F4 - D4 - F3 -",
+        "C3 - G3 - E4 - G4 - Bb4 - G4 -",
+      ],
+      pad: [
+        "F3+A3+C4 - - - - - - - - - - -",
+        "E3+G3+C4 - - - - - - - - - - -",
+        "D3+F3+A3 - - - - - - - - - - -",
+        "Bb2+D3+F3 - - - - - - - - - - -",
+        "F3+A3+C4 - - - - - - - - - - -",
+        "C3+E3+G3 - - - - - - - - - - -",
+        "Bb2+D3+F3 - - - - - - - - - - -",
+        "C3+E3+G3+Bb3 - - - - - - - - - - -",
+      ],
+    },
+  },
+  sequence: ["A", "A"],
+};
+
 // Adaptive music: the chip-adventure overworld as "main", with stems for three intensity levels and a
 // battle clip in the relative minor, entered through a one-bar snare roll.
 SONG_PRESETS["adaptive-overworld"] = {
