@@ -1,6 +1,7 @@
 /** Renders a resolved sfx to mono samples: layers → layer fx → mix → master fx → level. */
 import { LOOP_LOUDNESS_WINDOW, LOUDNESS_WINDOW, loudnessMax } from "./analysis.ts";
 import { applyFx, dcBlock, fxTail, limit, peak, scale, series, trimTail } from "./dsp.ts";
+import { planLevel } from "./level.ts";
 import { dbToGain, gainToDb } from "./notes.ts";
 import { MAX_SECONDS, mixSeed, resolveSfx, rng, type Env, type Layer, type Sfx, type SfxSpec, type Wave } from "./sfx.ts";
 
@@ -343,29 +344,8 @@ export function render(sfx: Sfx, opts: RenderOptions = {}): Rendered {
 
   // Level stage.
   const { level } = sfx.master;
-  const p = peak(full);
-  const peakDb = gainToDb(p);
   const lufs = loudnessMax(full, sr, loop ? LOOP_LOUDNESS_WINDOW : LOUDNESS_WINDOW);
-  let gainDb = sfx.master.gain;
-  let shortfallDb = 0;
-  let useLimiter = false;
-  if (p > 0) {
-    const toCeiling = level.ceiling - peakDb;
-    if (level.mode === "loudness") {
-      const toTarget = level.target + sfx.master.gain - lufs;
-      if (toTarget > toCeiling + 0.05) {
-        if (level.limit) {
-          gainDb = toTarget;
-          useLimiter = true;
-        } else {
-          gainDb = toCeiling;
-          shortfallDb = toTarget - toCeiling;
-        }
-      } else gainDb = toTarget;
-    } else if (level.mode === "peak") {
-      gainDb = toCeiling + Math.min(0, sfx.master.gain);
-    }
-  }
+  const { gainDb, shortfallDb, limit: useLimiter, limiterDb } = planLevel(level, sfx.master.gain, gainToDb(peak(full)), lufs);
   const g = dbToGain(gainDb);
   const apply = (x: Float32Array) => {
     scale(x, g);
@@ -373,7 +353,6 @@ export function render(sfx: Sfx, opts: RenderOptions = {}): Rendered {
   };
   apply(full);
   if (out !== full) apply(out);
-  const limiterDb = useLimiter ? Math.max(0, gainDb - (level.ceiling - peakDb)) : 0;
 
   const layers: LayerInfo[] = sfx.layers.map((l) => {
     const own = parts.filter((x) => x.layer === l.index);

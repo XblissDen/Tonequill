@@ -3,7 +3,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { songToMidi } from "./midi.ts";
 import type { SfxSpec } from "./sfx.ts";
-import { adaptiveTres, CLIP_SCRIPT, MUSIC_SCRIPT, type AdaptiveClipFiles } from "./godot.ts";
+import { adaptiveTres, CLIP_SCRIPT, MUSIC_SCRIPT, randomizerTres, tresRef, type AdaptiveClipFiles } from "./godot.ts";
 import { adaptiveOf, resolveSong, type SongSpec, type SoundLibrary } from "./song.ts";
 import { renderClips, renderSong } from "./songsynth.ts";
 import { renderSpec } from "./synth.ts";
@@ -41,14 +41,6 @@ export function wavNames(name: string, variations: readonly number[], total: num
   return variations.map((v) => (total > 1 ? `${name}_${v}.wav` : `${name}.wav`));
 }
 
-function gdFloat(n: number): string {
-  return Number.isInteger(n) ? `${n}.0` : String(Math.round(n * 100000) / 100000);
-}
-
-function gdString(s: string): string {
-  return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-}
-
 export function buildExport(spec: SfxSpec, name: string, o: ExportOptions): ExportFile[] {
   const total = spec.variations ?? 1;
   const vars = (o.variations?.length ? o.variations : Array.from({ length: total }, (_, i) => i + 1)).filter(
@@ -63,22 +55,13 @@ export function buildExport(spec: SfxSpec, name: string, o: ExportOptions): Expo
   if (o.format === "wav") return files;
 
   // godot-randomizer: the .tres sits next to the WAVs.
-  const dir = path.posix.dirname(name);
-  const ref = (wav: string) => (o.resDir ? `${o.resDir}${wav}` : path.posix.relative(dir === "." ? "" : dir, wav));
-  const mode = PLAYBACK_MODES.indexOf(o.playbackMode ?? "random-no-repeat");
-  const pitch = Math.pow(2, Math.max(0, o.randomPitch ?? 0) / 12);
-  const lines = [`[gd_resource type="AudioStreamRandomizer" load_steps=${files.length + 1} format=3]`, ""];
-  files.forEach((f, i) => lines.push(`[ext_resource type="AudioStream" path="${gdString(ref(f.path))}" id="${i + 1}_sfx"]`));
-  lines.push("", "[resource]");
-  lines.push(`playback_mode = ${mode}`);
-  lines.push(`random_pitch = ${gdFloat(pitch)}`);
-  lines.push(`random_volume_offset_db = ${gdFloat(Math.max(0, o.randomVolumeDb ?? 0))}`);
-  lines.push(`streams_count = ${files.length}`);
-  files.forEach((_, i) => {
-    lines.push(`stream_${i}/stream = ExtResource("${i + 1}_sfx")`);
-    lines.push(`stream_${i}/weight = 1.0`);
+  const tres = randomizerTres(names, {
+    ref: tresRef(name, o.resDir),
+    playbackMode: PLAYBACK_MODES.indexOf(o.playbackMode ?? "random-no-repeat"),
+    randomPitch: o.randomPitch ?? 0,
+    randomVolumeDb: o.randomVolumeDb ?? 0,
   });
-  files.push({ path: `${name}.tres`, data: Buffer.from(lines.join("\n") + "\n"), mime: "text/plain" });
+  files.push({ path: `${name}.tres`, data: Buffer.from(tres), mime: "text/plain" });
   return files;
 }
 
@@ -128,9 +111,8 @@ function buildAdaptiveExport(spec: SongSpec, name: string, o: { sampleRate?: num
   });
   const dir = path.posix.dirname(name);
   const inDir = (f: string) => (dir === "." ? f : `${dir}/${f}`);
-  const ref = (p: string) => (o.resDir ? `${o.resDir}${p}` : path.posix.relative(dir === "." ? "" : dir, p));
   const clipScript = inDir("tonequill_clip.gd");
-  const tres = adaptiveTres(ad, clips, { tempo: spec.tempo, beatsPerBar: spec.beats ?? 4, clipScript, ref });
+  const tres = adaptiveTres(ad, clips, { tempo: spec.tempo, beatsPerBar: spec.beats ?? 4, clipScript, ref: tresRef(name, o.resDir) });
   files.push({ path: `${name}.tres`, data: Buffer.from(tres), mime: "text/plain" });
   if (multi) files.push({ path: clipScript, data: Buffer.from(CLIP_SCRIPT), mime: "text/plain" });
   files.push({ path: inDir("tonequill_music.gd"), data: Buffer.from(MUSIC_SCRIPT), mime: "text/plain" });

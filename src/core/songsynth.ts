@@ -2,6 +2,7 @@
 import { LOOP_LOUDNESS_WINDOW, loudnessMax } from "./analysis.ts";
 import { applyFx, dcBlock, limiterGain, peak, scale, trimTail } from "./dsp.ts";
 import { applyFxStereo, mid, panGains, stereoWidth, trimStereo, type Stereo } from "./stereo.ts";
+import { planLevel } from "./level.ts";
 import { dbToGain, gainToDb } from "./notes.ts";
 import { resolveSfx } from "./sfx.ts";
 import { adaptiveOf, MAIN_CLIP, resolveSong, type Instrument, type NoteEvent, type Song, type SongSpec, type SoundLibrary } from "./song.ts";
@@ -209,30 +210,8 @@ export function renderSong(song: Song, opts: SongRenderOptions = {}): SongRender
 
   // Level stage (as for sfx loops: loudness over 3 s windows; stereo channels add their power).
   const { level } = song.master;
-  const p = busPeak(full);
-  const peakDb = gainToDb(p);
   const lufs = loudnessMax(full, sr, LOOP_LOUDNESS_WINDOW);
-  let gainDb = song.master.gain;
-  let shortfallDb = 0;
-  let useLimiter = false;
-  if (opts.fixedGainDb !== undefined) {
-    gainDb = opts.fixedGainDb;
-    useLimiter = level.limit && p > 0 && gainDb > level.ceiling - peakDb;
-  } else if (p > 0) {
-    const toCeiling = level.ceiling - peakDb;
-    if (level.mode === "loudness") {
-      const toTarget = level.target + song.master.gain - lufs;
-      if (toTarget > toCeiling + 0.05) {
-        if (level.limit) {
-          gainDb = toTarget;
-          useLimiter = true;
-        } else {
-          gainDb = toCeiling;
-          shortfallDb = toTarget - toCeiling;
-        }
-      } else gainDb = toTarget;
-    } else if (level.mode === "peak") gainDb = toCeiling + Math.min(0, song.master.gain);
-  }
+  const { gainDb, shortfallDb, limit: useLimiter, limiterDb } = planLevel(level, song.master.gain, gainToDb(busPeak(full)), lufs, opts.fixedGainDb);
   const g = dbToGain(gainDb);
   for (const x of full) scale(x, g);
   // The limiter's curve comes from the full mix; muted previews and stems get the same curve.
@@ -258,7 +237,7 @@ export function renderSong(song: Song, opts: SongRenderOptions = {}): SongRender
     peakDb: gainToDb(busPeak(full)),
     width: full.length === 2 ? stereoWidth({ l: full[0], r: full[1] }) : 0,
     shortfallDb,
-    limiterDb: useLimiter ? Math.max(0, gainDb - (level.ceiling - peakDb)) : 0,
+    limiterDb,
     channels: [...channels].map(([name, bus]) => ({ name, peakDb: gainToDb(busPeak(bus) * g), muted: mute.has(name) })),
     stems: stems.map((st) => ({ name: st.name, channels: st.bus, peakDb: gainToDb(busPeak(st.bus)) })),
   };

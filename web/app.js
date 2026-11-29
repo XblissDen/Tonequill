@@ -61,21 +61,25 @@ function query(v, extra = {}) {
   return q.toString();
 }
 
-function getBuffer(v) {
-  const key = query(v);
-  let p = buffers.get(key);
+// Fetches and decodes /api/render.wav once per query (the query carries the file's stamp).
+function loadBuffer(q) {
+  let p = buffers.get(q);
   if (!p) {
-    p = fetch(`/api/render.wav?${key}`)
+    p = fetch(`/api/render.wav?${q}`)
       .then((r) => {
         if (!r.ok) throw new Error(`render failed (${r.status})`);
         return r.arrayBuffer();
       })
       .then((data) => audio().decodeAudioData(data));
-    p.catch(() => buffers.delete(key));
-    buffers.set(key, p);
+    p.catch(() => buffers.delete(q));
+    buffers.set(q, p);
     if (buffers.size > 64) buffers.delete(buffers.keys().next().value);
   }
   return p;
+}
+
+function getBuffer(v) {
+  return loadBuffer(query(v));
 }
 
 function stopAll() {
@@ -235,21 +239,7 @@ function adTransition(from, to) {
 }
 
 function adBuffer(clip, stem) {
-  const q = new URLSearchParams({ name: state.current, clip, stem, t: state.info.updated });
-  const key = `ad|${q}`;
-  let p = buffers.get(key);
-  if (!p) {
-    p = fetch(`/api/render.wav?${q}`)
-      .then((r) => {
-        if (!r.ok) throw new Error(`render failed (${r.status})`);
-        return r.arrayBuffer();
-      })
-      .then((data) => audio().decodeAudioData(data));
-    p.catch(() => buffers.delete(key));
-    buffers.set(key, p);
-    if (buffers.size > 64) buffers.delete(buffers.keys().next().value);
-  }
-  return p;
+  return loadBuffer(String(new URLSearchParams({ name: state.current, clip, stem, t: state.info.updated })));
 }
 
 async function adLoad(name) {

@@ -1,5 +1,5 @@
 /** Checks a rendered sound for problems a listener would notice (or a game would suffer from). */
-import { ms, type Analysis } from "./analysis.ts";
+import { loopSeam, ms, type Analysis } from "./analysis.ts";
 import { resolveSfx, TYPICAL_LENGTH, type SfxSpec } from "./sfx.ts";
 import type { Rendered } from "./synth.ts";
 
@@ -113,24 +113,12 @@ export function audit({ spec, renders, analyses }: AuditInput): Finding[] {
     }
     if (r.loop) {
       // The loop point: the end runs straight into the start, so level and waveform must continue.
-      const x = r.samples;
-      const n = x.length;
-      const w = Math.max(1, Math.min(Math.round(0.05 * r.sampleRate), Math.floor(n / 4)));
-      const rms = (from: number, to: number) => {
-        let s = 0;
-        for (let k = from; k < to; k++) s += x[k] * x[k];
-        return Math.sqrt(s / Math.max(1, to - from));
-      };
-      const jumpDb = Math.abs(20 * Math.log10((rms(n - w, n) + 1e-9) / (rms(0, w) + 1e-9)));
-      if (jumpDb > 4) {
-        add("seam", "warn", v, jumpDb, fixed1, (s) => `the level jumps ${s} dB at the loop point. Keep the layers steady at both ends, or lengthen loop.crossfade.`);
+      const seam = loopSeam(r.samples, r.sampleRate);
+      if (seam.levelJumpDb > 4) {
+        add("seam", "warn", v, seam.levelJumpDb, fixed1, (s) => `the level jumps ${s} dB at the loop point. Keep the layers steady at both ends, or lengthen loop.crossfade.`);
       }
-      let avg = 0;
-      for (let k = 1; k < n; k++) avg += Math.abs(x[k] - x[k - 1]);
-      avg /= Math.max(1, n - 1);
-      const jump = Math.abs(x[0] - x[n - 1]);
-      if (avg > 0 && jump > 8 * avg) {
-        add("seamclick", "warn", v, jump / avg, (q) => q.toFixed(0), (s) => `the waveform jumps at the loop point (${s}× a normal step): a click every cycle. Use a longer loop.crossfade.`);
+      if (seam.click > 8) {
+        add("seamclick", "warn", v, seam.click, (q) => q.toFixed(0), (s) => `the waveform jumps at the loop point (${s}× a normal step): a click every cycle. Use a longer loop.crossfade.`);
       }
       if (r.loop.length < 2) {
         add("shortloop", "info", v, r.loop.length, ms, (s) => `a ${s} loop repeats often and gets recognizable; beds usually loop every 4–15 s.`);

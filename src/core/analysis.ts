@@ -113,6 +113,26 @@ export const LOUDNESS_WINDOW = 0.1;
 /** Loops (ambience beds) are measured like LUFS short-term: one gust or crackle should not set the level of the whole bed. */
 export const LOOP_LOUDNESS_WINDOW = 3;
 
+/**
+ * How the end of a loop runs into its start (loopStart in samples), as a player repeats it: levelJumpDb
+ * compares the RMS of the last and first 50 ms (at most a quarter of the loop); click is the sample jump
+ * across the seam as a multiple of the average step between samples (0 for silence; above ~8 it clicks).
+ */
+export function loopSeam(x: Float32Array, sr: number, loopStart = 0): { levelJumpDb: number; click: number } {
+  const n = x.length;
+  const w = Math.max(1, Math.min(Math.round(0.05 * sr), Math.floor((n - loopStart) / 4)));
+  const rms = (from: number, to: number) => {
+    let s = 0;
+    for (let k = from; k < to; k++) s += x[k] * x[k];
+    return Math.sqrt(s / Math.max(1, to - from));
+  };
+  const levelJumpDb = Math.abs(20 * Math.log10((rms(n - w, n) + 1e-9) / (rms(loopStart, loopStart + w) + 1e-9)));
+  let avg = 0;
+  for (let k = 1; k < n; k++) avg += Math.abs(x[k] - x[k - 1]);
+  avg /= Math.max(1, n - 1);
+  return { levelJumpDb, click: avg > 0 ? Math.abs(x[loopStart] - x[n - 1]) / avg : 0 };
+}
+
 /** Max K-weighted loudness over sliding windows (default 100 ms, 5 ms hop), in LUFS. Shorter sounds count as padded with silence. */
 export function loudnessMax(x: Float32Array | readonly Float32Array[], sr: number, window = LOUDNESS_WINDOW): number {
   // Several channels (stereo) add their K-weighted power, as BS.1770 does for left and right.

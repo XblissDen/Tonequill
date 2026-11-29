@@ -1,5 +1,5 @@
 /** What Claude reads about a song: harmony by bar, ranges, key check, level, and problems. */
-import { db, LOOP_LOUDNESS_WINDOW, loudnessMax } from "./analysis.ts";
+import { db, LOOP_LOUDNESS_WINDOW, loopSeam, loudnessMax } from "./analysis.ts";
 import type { Finding } from "./audit.ts";
 import { detectChord, inKey, noteName, romanNumeral, type Chord } from "./theory.ts";
 import { adaptiveOf, DEFAULT_TRANSITION, MAIN_CLIP, noteSpans, type Adaptive, type NoteEvent, type Song, type SongSpec, type SoundLibrary, type Transition } from "./song.ts";
@@ -203,24 +203,14 @@ function clipAudit(song: Song, r: SongRendered): Finding[] {
   if (low.length) out.push({ level: "warn", text: `notes below E1 (41 Hz) are inaudible on laptop and phone speakers: ${low.join(", ")}. Move the bass up an octave.` });
 
   if (r.loopStart !== null) {
-    const x = r.samples;
-    const sr = r.sampleRate;
-    const n = x.length;
-    const L0 = Math.round(r.loopStart * sr);
-    const w = Math.max(1, Math.min(Math.round(0.05 * sr), Math.floor((n - L0) / 4)));
-    const rms = (from: number, to: number) => {
-      let s = 0;
-      for (let k = from; k < to; k++) s += x[k] * x[k];
-      return Math.sqrt(s / Math.max(1, to - from));
-    };
-    let avg = 0;
-    for (let k = 1; k < n; k++) avg += Math.abs(x[k] - x[k - 1]);
-    avg /= Math.max(1, n - 1);
-    if (avg > 0 && Math.abs(x[n - 1] - x[L0]) > 8 * avg) {
+    // Songs may change level at the loop on purpose (a drop, a pickup), so only a big jump is noted.
+    const seam = loopSeam(r.samples, r.sampleRate, Math.round(r.loopStart * r.sampleRate));
+    if (seam.click > 8) {
       out.push({ level: "warn", text: "the waveform jumps where the loop restarts: a click every pass. Let notes end before the last step or start the loop with a note." });
     }
-    const jump = Math.abs(20 * Math.log10((rms(n - w, n) + 1e-9) / (rms(L0, L0 + w) + 1e-9)));
-    if (jump > 10) out.push({ level: "info", text: `the level changes ${jump.toFixed(0)} dB at the loop point; fine for a drop or a pickup, otherwise match the energy of the last and first bar.` });
+    if (seam.levelJumpDb > 10) {
+      out.push({ level: "info", text: `the level changes ${seam.levelJumpDb.toFixed(0)} dB at the loop point; fine for a drop or a pickup, otherwise match the energy of the last and first bar.` });
+    }
     if (r.duration - r.loopStart < 10) out.push({ level: "info", text: "the loop is under 10 s; in a game it will repeat quickly. 30–90 s loops are typical for background music." });
   }
   return main ? out : out.map((f) => ({ ...f, text: `clip "${song.clip}": ${f.text}` }));
