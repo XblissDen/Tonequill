@@ -123,6 +123,10 @@ function renderLayerOnce(l: Layer, sfx: Sfx, sr: number, extraPitch: number, pla
       st[i] += steps[loop ? k % steps.length : Math.min(k, steps.length - 1)];
     }
   }
+  if (sfx.bend) {
+    const bend = series(sfx.bend, nc, sr, "lin", l.start);
+    for (let i = 0; i < nc; i++) st[i] += bend[i];
+  }
   if (l.vibrato) {
     const rate = series(l.vibrato.rate, nc, sr, "lin");
     const depth = series(l.vibrato.depth, nc, sr, "lin");

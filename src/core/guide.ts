@@ -231,9 +231,9 @@ Format:
   "patterns": { "A": { "lead": ["A4 - - - C5 - E5 - D5 - C5 - B4 - - -", "…3 more bars"], "bass": ["A2 - . A2 E2 - . E2 A2 - . A2 E2 - A2 -", "…"], "drums": ["k . h . s . h . k . k . s . h h", "…"] } },
   "sequence": ["A", "A", "B", "A"], "loop": 0 }
 - A bar has beats × steps tokens: 16 by default (sixteenth notes; 4 steps = 1 beat). Write each line as an array with one string per bar (or bars split by "|"). Miscounted bars are rejected with the bar number; every line in a pattern needs the same number of bars.
-- Melodic tokens: a note "C4" (middle C; "F#5", "Bb3"), a chord "C4+E4+G4", "-" holds the previous note (C4 - - - = one beat), "." rest. Drums: kit keys (k kick, s snare, h closed hat, o open hat, c crash), "k+h" together, "." rest. Suffix "!" accent (+4 dB), "?" soft (-8 dB, ghost notes, gentle hats).
+- Melodic tokens: a note "C4" (middle C; "F#5", "Bb3"), a chord "C4+E4+G4", an arpeggio "C4,E4,G4" (one voice cycling the notes very fast, like the NES; "-" keeps it going), a glide "~E4" (the sounding note slides to E4 without a new attack: portamento, swoops, falls), "-" holds the previous note (C4 - - - = one beat), "." rest. Drums: kit keys (k kick, s snare, h closed hat, o open hat, c crash), "k+h" together, "." rest. Suffix "!" accent (+4 dB), "?" soft (-8 dB, ghost notes, gentle hats).
 - An instrument missing from a pattern is silent there. A "-" at the start of a pattern continues the note from the previous one.
-- instruments: {"preset": …}, or {"layers": [sfx layers designed at C4]}, or {"drums": {"k": {"recipe": "kick"}, "h": {"recipe": "hihat-closed", "gain": -10}, …}}, plus transpose (semitones), gain (dB), pan (-1…1), fx (channel effects: delay, reverb, lowpass…), poly (notes ring over each other).
+- instruments: {"preset": …}, or {"layers": [sfx layers designed at C4]}, or {"drums": {"k": {"recipe": "kick"}, "h": {"recipe": "hihat-closed", "gain": -10}, …}}, plus transpose (semitones), gain (dB), pan (-1…1), fx (channel effects: delay, reverb, lowpass…), poly (notes ring over each other), glide (seconds a "~" slide takes, default one step), arpRate (arpeggio notes per second, default 30).
 - key: notes outside it are flagged (with bar and step); "C chromatic" turns the check off. master: fx on everything, level target (default -18 LUFS over 3 s), pitch (transposes all melodic parts).
 - loop: the sequence index where the loop restarts: 0 (default) loops everything, 1 after a one-pattern intro, false for jingles. Ringing past the end is folded into the loop start, as a real repeat would.
 - edit_song set paths: "patterns.A.lead.2" replaces bar 3 of that line, "patterns.B" adds a pattern, "sequence", "tempo", "instruments.bass.transpose".
@@ -255,7 +255,8 @@ Mood → tempo · key · progression · texture:
 - Space, wonder: 80–110 · lydian (raised 4th) · I–II · pads, fm-bell, long notes.
 
 Chiptune craft (3–4 parts like the NES):
-- Arpeggios fake chords on one channel: cycle the chord tones every step ("C5 E5 G5 C6 C5 E5 G5 C6 …") on chip-arp.
+- Arpeggios fake chords on one channel: "C5,E5,G5 - - -" on chip-arp (arpRate 30 is the classic buzz; 15–20 sounds like a trill, 50–60 almost a chord). Slower, melodic arpeggios are written out note by note instead ("C5 E5 G5 C6 …").
+- Glides give a lead its voice: "~" between two lead notes for a swoop (glide 0.03–0.08 s), a long glide into a held note for a siren-like rise, or "~C4" on the last step of a note for a fall.
 - Echo: copy the lead to a chip-square line 3 steps later and quieter (gain -8), or give the lead a delay fx (time = 3 steps).
 - Bass: roots on the beat, octave jumps (A2 A3 A2 A3) for drive; triangle bass.
 - Drums: kick on steps 1 and 9, snare on 5 and 13, hats on every other step; a fill (snare rolls, "s s s!") at the end of a phrase.

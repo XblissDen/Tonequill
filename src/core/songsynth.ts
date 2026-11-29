@@ -64,6 +64,22 @@ function renderMelodic(inst: Instrument, song: Song, midi: number, ev: NoteEvent
     level: { ...sfx.master.level, mode: "off" },
   };
   sfx.loop = null;
+  if (ev.arp) {
+    // An arpeggio is one note that cycles through the chord tones (relative to the first).
+    const steps = ev.midis.map((m) => m - ev.midis[0]);
+    for (const l of sfx.layers) l.arp = { steps, rate: inst.arpRate, loop: true };
+  }
+  if (ev.bends.length) {
+    // Glides: hold the pitch, then slide (linear in semitones) to each new note.
+    const pts: { t: number; v: number; c?: "lin" }[] = [{ t: 0, v: 0 }];
+    let cur = 0;
+    for (const b of ev.bends) {
+      pts.push({ t: b.at, v: cur });
+      cur = b.to - ev.midis[0];
+      pts.push({ t: b.at + b.glide, v: cur, c: "lin" });
+    }
+    sfx.bend = pts;
+  }
   return render(sfx, { sampleRate: sr }).samples;
 }
 
@@ -117,8 +133,11 @@ function renderChannels(song: Song, sr: number): Map<string, Bus> {
       if (inst.kind === "drums") {
         for (const key of ev.hits) addInto(bus, cache.get(`${inst.name}|${key}|${variation}`, () => renderHit(inst, key, variation, sr)), at, gain, null, pan, sr);
       } else {
-        for (const midi of ev.midis) {
-          const data = cache.get(`${inst.name}|${midi}|${ev.steps}|${variation}`, () => renderMelodic(inst, song, midi, ev, variation, sr));
+        // An arpeggio renders once (from its first note); a chord renders each of its notes.
+        const bends = ev.bends.map((b) => `${b.at.toFixed(4)}>${b.to}`).join(";");
+        for (const midi of ev.arp ? [ev.midis[0]] : ev.midis) {
+          const key = `${inst.name}|${ev.arp ? ev.midis.join(",") : midi}|${ev.steps}|${variation}|${bends}`;
+          const data = cache.get(key, () => renderMelodic(inst, song, midi, ev, variation, sr));
           addInto(bus, data, at, gain, next, pan, sr);
         }
       }

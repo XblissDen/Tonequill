@@ -298,7 +298,7 @@ const zSongInput = z
     patterns: z
       .record(z.string(), z.record(z.string(), z.union([z.string(), z.array(z.string())])))
       .describe(
-        'pattern → instrument → bars of steps. Melodic: "C4", "C4+E4+G4", "-" hold, "." rest; drums: kit keys "k", "s", "h", "k+h"; "!" accent, "?" soft. One string per bar (array) or bars split by "|".',
+        'pattern → instrument → bars of steps. Melodic: "C4", "C4+E4+G4" chord, "C4,E4,G4" arpeggio, "~E4" glide, "-" hold, "." rest; drums: kit keys "k", "s", "h", "k+h"; "!" accent, "?" soft. One string per bar (array) or bars split by "|".',
       ),
     sequence: z.array(z.string()).describe("Pattern names in play order."),
     loop: z.union([z.boolean(), z.number().int()]).optional().describe("Sequence index the loop restarts at (default 0); false = no loop."),

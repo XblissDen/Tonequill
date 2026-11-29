@@ -3,11 +3,12 @@ import type { SongSpec } from "./song.ts";
 
 export const SONG_PRESETS: Record<string, SongSpec> = {
   "chip-adventure": {
-    notes: "Upbeat 8-bit overworld loop: I–vi–IV–V in C major, pulse lead, triangle bass, noise drums.",
+    notes: "Upbeat 8-bit overworld loop: I–vi–IV–V in C major, pulse lead (with a glide), fast chord arpeggios, triangle bass, noise drums.",
     tempo: 140,
     key: "C major",
     instruments: {
       lead: { preset: "chip-lead" },
+      arp: { preset: "chip-arp", pan: 0.3 },
       bass: { preset: "chip-bass" },
       drums: { preset: "chip-kit" },
     },
@@ -17,7 +18,13 @@ export const SONG_PRESETS: Record<string, SongSpec> = {
           "E5 - G5 - C6 - - - B5 - G5 - E5 - - -",
           "A5 - - - G5 - E5 - C5 - - - E5 - - -",
           "F5 - A5 - C6 - A5 - G5 - F5 - E5 - D5 -",
-          "D5 - - - B4 - D5 - G5 - - - - - . .",
+          "D5 - - - B4 - D5 - ~G5 - - - - - . .",
+        ],
+        arp: [
+          ". . . . C5,E5,G5 - - - . . . . C5,E5,G5 - - -",
+          ". . . . A4,C5,E5 - - - . . . . A4,C5,E5 - - -",
+          ". . . . F4,A4,C5 - - - . . . . F4,A4,C5 - - -",
+          ". . . . G4,B4,D5 - - - . . . . G4,B4,D5 - - -",
         ],
         bass: [
           "C3 - . C3 G2 - . G2 C3 - . C3 G2 - C3 -",

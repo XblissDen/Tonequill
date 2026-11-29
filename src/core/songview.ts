@@ -5,7 +5,7 @@
 import { Bitmap, type RGB } from "./bitmap.ts";
 import { midiToName } from "./notes.ts";
 import { BG, drawWave, GRID, LANES, MUTED, PANEL, TEXT, WAVE } from "./preview.ts";
-import type { Song } from "./song.ts";
+import { noteSpans, type Song } from "./song.ts";
 
 const ACCENT: RGB = [255, 138, 76];
 
@@ -46,9 +46,9 @@ export function renderPianoRoll(song: Song, o: RollOptions = {}): Buffer {
 
   let lo = Infinity;
   let hi = -Infinity;
-  for (const e of melodic) for (const m of e.midis) {
-    lo = Math.min(lo, m);
-    hi = Math.max(hi, m);
+  for (const e of melodic) for (const sp of noteSpans(e)) {
+    lo = Math.min(lo, sp.midi);
+    hi = Math.max(hi, sp.midi);
   }
   if (lo === Infinity) {
     lo = 48;
@@ -118,16 +118,22 @@ export function renderPianoRoll(song: Song, o: RollOptions = {}): Buffer {
     b.fillRect(lx, gridTop, 2, gridBottom - gridTop, ACCENT, 0.8);
   }
 
-  // Notes.
+  // Notes: chords as stacked bars, arpeggio notes striped, glides as a slanted line between pitches.
+  const rowY = (m: number) => y + (hi - m) * rowH;
   for (const e of melodic) {
-    const xa = Math.max(ML, xOf(e.time));
-    const xb = Math.min(ML + pw, xOf(e.time + e.duration));
-    for (const m of e.midis) {
-      const ry = y + (hi - m) * rowH;
-      const c = color(e.channel);
-      b.fillRect(xa, ry, Math.max(2, xb - xa - 1), Math.max(1, rowH - 1), c);
-      if (e.velocity > 0) b.fillRect(xa, ry, 2, Math.max(1, rowH - 1), [255, 255, 255]);
-    }
+    const c = color(e.channel);
+    const spans = noteSpans(e);
+    spans.forEach((sp, i) => {
+      const xa = Math.max(ML, xOf(sp.from));
+      const xb = Math.min(ML + pw, xOf(sp.to));
+      const h = Math.max(1, rowH - 1);
+      if (e.arp) {
+        for (let xx = xa; xx < Math.max(xa + 2, xb - 1); xx += 3) b.fillRect(xx, rowY(sp.midi), 2, h, c);
+      } else b.fillRect(xa, rowY(sp.midi), Math.max(2, xb - xa - 1), h, c);
+      const next = spans[i + 1];
+      if (next && e.bends.length) b.line(xb - 1, rowY(sp.midi) + h / 2, xb + 1, rowY(next.midi) + h / 2, c);
+    });
+    if (e.velocity > 0) for (const m of e.midis) b.fillRect(Math.max(ML, xOf(e.time)), rowY(m), 2, Math.max(1, rowH - 1), [255, 255, 255]);
   }
   y += rollH + 6;
 

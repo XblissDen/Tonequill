@@ -2,8 +2,19 @@
 import { db } from "./analysis.ts";
 import type { Finding } from "./audit.ts";
 import { detectChord, inKey, noteName, romanNumeral, type Chord } from "./theory.ts";
-import { resolveSong, type Song, type SongSpec } from "./song.ts";
+import { noteSpans, resolveSong, type NoteEvent, type Song, type SongSpec } from "./song.ts";
 import { renderSong, type SongRendered } from "./songsynth.ts";
+
+/** Semitones an event's written notes are shifted by when they sound (instrument transpose + master pitch). */
+function shiftOf(song: Song, e: NoteEvent): number {
+  return song.instruments[e.channel].transpose + song.master.pitch;
+}
+
+/** The distinct sounding pitches of a note: chord tones, arpeggio notes, glide targets. */
+function soundingPitches(song: Song, e: NoteEvent): number[] {
+  const shift = shiftOf(song, e);
+  return [...new Set(noteSpans(e).map((sp) => sp.midi + shift))];
+}
 
 const STEP_NAMES: Record<number, string> = { 1: "quarters", 2: "8ths", 3: "triplet 8ths", 4: "16ths", 6: "triplet 16ths", 8: "32nds" };
 
@@ -20,16 +31,19 @@ function chordIn(song: Song, a: number, z: number): Chord | null {
   const perChannel = new Map<string, { sum: number; n: number; w: Float64Array }>();
   for (const e of song.events) {
     if (!e.midis.length) continue;
-    const overlap = Math.min(z, e.time + e.duration) - Math.max(a, e.time);
-    if (overlap <= 0) continue;
-    let c = perChannel.get(e.channel);
-    if (!c) perChannel.set(e.channel, (c = { sum: 0, n: 0, w: new Float64Array(12) }));
-    for (const m of e.midis) {
+    const shift = shiftOf(song, e);
+    for (const sp of noteSpans(e)) {
+      const overlap = Math.min(z, sp.to) - Math.max(a, sp.from);
+      if (overlap <= 0) continue;
+      let c = perChannel.get(e.channel);
+      if (!c) perChannel.set(e.channel, (c = { sum: 0, n: 0, w: new Float64Array(12) }));
+      const m = sp.midi + shift;
       const p = ((m % 12) + 12) % 12;
-      w[p] += overlap;
+      const weight = overlap * sp.weight;
+      w[p] += weight;
       c.sum += m;
       c.n++;
-      c.w[p] += overlap * (Math.abs(e.time - a) < 1e-6 ? 1.5 : 1);
+      c.w[p] += weight * (Math.abs(sp.from - a) < 1e-6 ? 1.5 : 1);
     }
   }
   let bass: number | null = null;
@@ -128,7 +142,7 @@ export function channelsText(song: Song): string {
       for (const e of evs) for (const h of e.hits) counts.set(h, (counts.get(h) ?? 0) + 1);
       return `${inst.name}: ${[...counts].map(([k, n]) => `${k} ${n}`).join(", ")}`;
     }
-    const ms = evs.flatMap((e) => e.midis);
+    const ms = evs.flatMap((e) => soundingPitches(song, e));
     const lo = Math.min(...ms);
     const hi = Math.max(...ms);
     return `${inst.name}: ${noteName(lo, song.key)}–${noteName(hi, song.key)}, ${evs.length} notes (${(evs.length / beatsTotal).toFixed(1)}/beat)`;
@@ -147,10 +161,13 @@ export function songAudit(spec: SongSpec, song: Song, r: SongRendered): Finding[
     const off: string[] = [];
     let n = 0;
     for (const e of song.events) {
-      for (const m of e.midis) {
-        if (inKey(song.key, m + song.instruments[e.channel].transpose + song.master.pitch)) continue;
+      const shift = shiftOf(song, e);
+      for (const written of new Set(noteSpans(e).map((sp) => sp.midi))) {
+        const m = written + shift;
+        if (inKey(song.key, m)) continue;
         n++;
-        if (off.length < 6) off.push(`${e.channel} bar ${e.bar + 1} step ${e.barStep + 1} ${noteName(m, song.key)}`);
+        const sounds = shift ? ` (sounds ${noteName(m, song.key)})` : "";
+        if (off.length < 6) off.push(`${e.channel} bar ${e.bar + 1} step ${e.barStep + 1} ${noteName(written, song.key)}${sounds}`);
       }
     }
     if (n) {
@@ -162,8 +179,7 @@ export function songAudit(spec: SongSpec, song: Song, r: SongRendered): Finding[
   }
   const low: string[] = [];
   for (const e of song.events) {
-    for (const m of e.midis) {
-      const sounding = m + song.instruments[e.channel].transpose + song.master.pitch;
+    for (const sounding of soundingPitches(song, e)) {
       if (sounding < 28 && low.length < 4) low.push(`${e.channel} bar ${e.bar + 1} ${noteName(sounding, song.key)}`);
     }
   }

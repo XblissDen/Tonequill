@@ -2,7 +2,8 @@
  * The `*.song.json` format: instruments, patterns written as rows of steps (like a tracker), and a
  * sequence of patterns. Parsing turns it into note events with times, checked for miscounted bars.
  *
- * Melodic step tokens: "C4" (note), "C4+E4+G4" (chord), "-" (hold the previous note), "." (rest).
+ * Melodic step tokens: "C4" (note), "C4+E4+G4" (chord), "C4,E4,G4" (fast arpeggio), "~E4" (legato glide
+ * from the sounding note), "-" (hold the previous note), "." (rest).
  * Drum tokens: kit keys like "k", "s", "h", several at once "k+h", "." rest. A "!" suffix accents a
  * step (+4 dB), "?" makes it soft (-8 dB). Bars are separated with "|" or given as an array of strings.
  */
@@ -40,6 +41,8 @@ export const zInstrument = z
     gain: z.number().min(-48).max(24).optional().describe("Channel level in dB."),
     pan: z.number().min(-1).max(1).optional().describe("Stereo position: -1 left, 0 center (default), 1 right."),
     poly: z.boolean().optional().describe("Let notes ring over each other (default: a new note cuts the last, except pads, plucks, bells, keys, organ)."),
+    glide: z.number().min(0.005).max(4).optional().describe('Seconds a "~" glide takes (default: one step).'),
+    arpRate: z.number().min(1).max(120).optional().describe('Notes per second of a "," arpeggio (default 30, NES-style).'),
   })
   .strict();
 
@@ -82,6 +85,10 @@ export interface NoteEvent {
   hits: string[];
   /** dB: 0 normal, +4 accent, -8 soft. */
   velocity: number;
+  /** The notes are an arpeggio (cycled at the instrument's arpRate) rather than a chord. */
+  arp: boolean;
+  /** Legato glides inside the note: at seconds from its start, slide to a MIDI note over glide seconds. */
+  bends: { at: number; to: number; glide: number }[];
   /** Bar (0-based) and step within it, for messages. */
   bar: number;
   barStep: number;
@@ -107,6 +114,9 @@ export interface Instrument {
   gain: number;
   pan: number;
   poly: boolean;
+  /** Seconds a glide takes; null = one step. */
+  glide: number | null;
+  arpRate: number;
   /** The spec has rand/pick values, so notes roll different variations. */
   random: boolean;
 }
@@ -199,7 +209,7 @@ function resolveInstrument(name: string, raw: InstrumentSpec, seed: number): Ins
       }
       kit[key] = { spec, gain: hit.gain ?? 0 };
     }
-    return { name, kind: "drums", kit, root, transpose, fx, gain, pan: raw.pan ?? 0, poly: true, random: hasRandom(drums) };
+    return { name, kind: "drums", kit, root, transpose, fx, gain, pan: raw.pan ?? 0, poly: true, glide: null, arpRate: 30, random: hasRandom(drums) };
   }
 
   const layers = withPlaceholderLength((raw.layers ?? melodic!.layers) as LayerSpec[]);
@@ -210,19 +220,39 @@ function resolveInstrument(name: string, raw: InstrumentSpec, seed: number): Ins
   } catch (e) {
     fail(path, (e as Error).message.replace(/^Invalid sfx spec:\n/, ""));
   }
-  return { name, kind: "melodic", spec, root, transpose, fx, gain, pan: raw.pan ?? 0, poly: raw.poly ?? melodic?.poly ?? false, random };
+  return {
+    name,
+    kind: "melodic",
+    spec,
+    root,
+    transpose,
+    fx,
+    gain,
+    pan: raw.pan ?? 0,
+    poly: raw.poly ?? melodic?.poly ?? false,
+    glide: raw.glide ?? null,
+    arpRate: raw.arpRate ?? 30,
+    random,
+  };
 }
 
 interface Token {
-  kind: "rest" | "hold" | "notes" | "hits";
+  kind: "rest" | "hold" | "notes" | "hits" | "glide";
   midis: number[];
   hits: string[];
   velocity: number;
+  arp: boolean;
 }
 
 function parseToken(tok: string, drums: Instrument | null, where: string): Token {
-  if (tok === ".") return { kind: "rest", midis: [], hits: [], velocity: 0 };
-  if (tok === "-") return { kind: drums ? "rest" : "hold", midis: [], hits: [], velocity: 0 };
+  if (tok === ".") return { kind: "rest", midis: [], hits: [], velocity: 0, arp: false };
+  if (tok === "-") return { kind: drums ? "rest" : "hold", midis: [], hits: [], velocity: 0, arp: false };
+  if (tok.startsWith("~")) {
+    if (drums) fail(where, `"${tok}": drums cannot glide.`);
+    const n = tok.slice(1);
+    if (!isNote(n)) fail(where, `"${tok}" glides to one note, e.g. "~E5".`);
+    return { kind: "glide", midis: [noteToMidi(n)], hits: [], velocity: 0, arp: false };
+  }
   let body = tok;
   let velocity = 0;
   if (body.endsWith("!")) {
@@ -232,16 +262,22 @@ function parseToken(tok: string, drums: Instrument | null, where: string): Token
     velocity = -8;
     body = body.slice(0, -1);
   }
-  const parts = body.split("+").filter(Boolean);
+  const arp = body.includes(",");
+  if (arp && body.includes("+")) fail(where, `"${tok}": use "+" for a chord or "," for an arpeggio, not both.`);
+  const parts = body.split(arp ? "," : "+").filter(Boolean);
   if (!parts.length) fail(where, `"${tok}" is empty.`);
   if (drums) {
+    if (arp) fail(where, `"${tok}": drums play several keys with "+", not ",".`);
     for (const p of parts) {
       if (!drums.kit![p]) fail(where, `"${p}" is not in this kit (keys: ${Object.keys(drums.kit!).join(", ")}).`);
     }
-    return { kind: "hits", midis: [], hits: parts, velocity };
+    return { kind: "hits", midis: [], hits: parts, velocity, arp: false };
   }
-  const midis = parts.map((p) => (isNote(p) ? noteToMidi(p) : fail(where, `"${p}" is not a note, "." (rest), "-" (hold) or a chord like "C4+E4+G4".`)));
-  return { kind: "notes", midis, hits: [], velocity };
+  const midis = parts.map((p) =>
+    isNote(p) ? noteToMidi(p) : fail(where, `"${p}" is not a note, "." (rest), "-" (hold), a chord like "C4+E4+G4", an arpeggio "C4,E4,G4" or a glide "~E4".`),
+  );
+  if (arp && midis.length < 2) fail(where, `"${tok}": an arpeggio needs at least two notes.`);
+  return { kind: "notes", midis, hits: [], velocity, arp };
 }
 
 /** Splits a channel line into bars of tokens and checks every bar has the right number of steps. */
@@ -344,6 +380,15 @@ export function resolveSong(spec: SongSpec): Song {
               cur.steps++;
               cur.duration = cur.steps * stepTime;
             }
+          } else if (t.kind === "glide") {
+            const cur = open.get(ch);
+            const where = `patterns.${pname}.${ch} bar ${bi + 1} step ${ti + 1}`;
+            if (!cur) fail(where, '"~" glides from the note that is sounding, but nothing is (put a note or "-" before it).');
+            if (cur.midis.length !== 1 || cur.arp) fail(where, "a glide starts from a single note, not a chord or an arpeggio.");
+            const glide = Math.min(instruments[ch].glide ?? stepTime, stepTime * 16);
+            cur.bends.push({ at: (g - cur.step) * stepTime, to: t.midis[0], glide });
+            cur.steps++;
+            cur.duration = cur.steps * stepTime;
           } else {
             const e: NoteEvent = {
               channel: ch,
@@ -354,6 +399,8 @@ export function resolveSong(spec: SongSpec): Song {
               midis: t.midis,
               hits: t.hits,
               velocity: t.velocity,
+              arp: t.arp,
+              bends: [],
               bar: bar + bi,
               barStep: ti,
             };
@@ -400,6 +447,27 @@ export function resolveSong(spec: SongSpec): Song {
     loopBar: loopSection ? loopSection.startBar : null,
     master,
   };
+}
+
+/**
+ * The pitches a note sounds, as time spans (absolute seconds): one per chord tone, an arpeggio's notes
+ * each across the whole note, and glides split at the middle of each slide. weight is the share of the
+ * span each pitch gets (arpeggios: 1 / number of notes).
+ */
+export function noteSpans(e: NoteEvent): { midi: number; from: number; to: number; weight: number }[] {
+  const end = e.time + e.duration;
+  if (!e.bends.length) return e.midis.map((midi) => ({ midi, from: e.time, to: end, weight: e.arp ? 1 / e.midis.length : 1 }));
+  const out: { midi: number; from: number; to: number; weight: number }[] = [];
+  let pitch = e.midis[0];
+  let from = e.time;
+  for (const b of e.bends) {
+    const mid = Math.min(end, e.time + b.at + b.glide / 2);
+    out.push({ midi: pitch, from, to: mid, weight: 1 });
+    pitch = b.to;
+    from = mid;
+  }
+  out.push({ midi: pitch, from, to: end, weight: 1 });
+  return out.filter((sp) => sp.to > sp.from);
 }
 
 // ---------- files ----------

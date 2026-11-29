@@ -523,6 +523,8 @@ export interface Sfx {
   seed: number;
   layers: Layer[];
   master: { gain: number; pitch: number; fx: Fx[]; level: Level };
+  /** Pitch bend in semitones over the sound's time, on top of every layer (songs: legato glides). */
+  bend?: Point[];
   /** Seamless loop: crossfade in seconds; null for a one-shot. */
   loop: { crossfade: number } | null;
 }

@@ -1,5 +1,5 @@
 /** Standard MIDI File (type 1) export of a song: one track per instrument, drums on channel 10 (GM). */
-import type { Song } from "./song.ts";
+import { noteSpans, type Song } from "./song.ts";
 
 const PPQ = 840; // divisible by every steps-per-beat from 1 to 8
 const GM_DRUMS: Record<string, number> = { k: 36, s: 38, h: 42, o: 46, c: 49, p: 39, t: 45, r: 51, b: 36, x: 37 };
@@ -72,11 +72,19 @@ export function songToMidi(song: Song): Buffer {
       const vel = e.velocity > 0 ? 120 : e.velocity < 0 ? 60 : 96;
       const on = tickOf(e.step);
       const off = drums ? on + Math.round(stepTicks / 2) : tickOf(e.step + e.steps);
-      const notes = drums ? e.hits.map((h) => GM_DRUMS[h[0]] ?? 37) : e.midis.map((m) => m + inst.transpose + song.master.pitch);
-      for (const n of notes) {
-        const note = Math.max(0, Math.min(127, n));
-        evs.push({ tick: on, bytes: [0x90 | ch, note, vel] });
-        evs.push({ tick: Math.max(on + 1, off - 1), bytes: [0x80 | ch, note, 0] });
+      // Glides become consecutive notes split at the middle of each slide; arpeggios are written as chords.
+      const shift = inst.transpose + song.master.pitch;
+      const parts = drums
+        ? e.hits.map((h) => ({ note: GM_DRUMS[h[0]] ?? 37, on, off }))
+        : noteSpans(e).map((sp) => ({
+            note: sp.midi + shift,
+            on: e.bends.length ? Math.round(on + ((sp.from - e.time) / song.stepTime) * stepTicks) : on,
+            off: e.bends.length ? Math.round(on + ((sp.to - e.time) / song.stepTime) * stepTicks) : off,
+          }));
+      for (const p of parts) {
+        const note = Math.max(0, Math.min(127, p.note));
+        evs.push({ tick: p.on, bytes: [0x90 | ch, note, vel] });
+        evs.push({ tick: Math.max(p.on + 1, p.off - 1), bytes: [0x80 | ch, note, 0] });
       }
     }
     tracks.push(track(evs));

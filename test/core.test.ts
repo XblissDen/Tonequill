@@ -15,10 +15,10 @@ import { decodeWav, encodeWav } from "../src/core/wav.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { newSongDoc, parseSongSpec, resolveSong } from "../src/core/song.ts";
+import { newSongDoc, noteSpans, parseSongSpec, resolveSong } from "../src/core/song.ts";
 import { SONG_PRESETS } from "../src/core/songpresets.ts";
 import { buildSongReport, harmonyText } from "../src/core/songreport.ts";
-import { renderSongSpec } from "../src/core/songsynth.ts";
+import { renderSong, renderSongSpec } from "../src/core/songsynth.ts";
 import { inKey, noteName, parseKey } from "../src/core/theory.ts";
 import { Workspace } from "../src/core/store.ts";
 
@@ -480,4 +480,48 @@ test("stereo: WAV export has two channels and the loop points in frames; MIDI ca
   const mid = buildSongExport(spec, "t", { format: "midi" })[0].data;
   const cc = [...mid.entries()].filter(([i, b]) => (b & 0xf0) === 0xb0 && mid[i + 1] === 10).map(([i]) => mid[i + 2]);
   assert.ok(cc.includes(95), `pan 0.5 → CC10 95 (got ${cc.join(",")})`);
+});
+
+// ---------- glides and arpeggios ----------
+
+test("glides: one legato note that bends; errors when nothing sounds or from a chord", () => {
+  const spec = (line: string, inst: Record<string, unknown> = {}) =>
+    parseSongSpec({ tempo: 120, stereo: false, instruments: { lead: { preset: "chip-square", ...inst } }, patterns: { A: { lead: [line] } }, sequence: ["A"], loop: false });
+  const song = resolveSong(spec("C5 - - - ~G5 - - - ~E5 - . . . . . ."));
+  assert.equal(song.events.length, 1);
+  const e = song.events[0];
+  assert.equal(e.steps, 10);
+  assert.deepEqual(e.bends.map((b) => [b.at, b.to]), [[0.5, 79], [1, 76]]);
+  assert.deepEqual(noteSpans(e).map((s) => s.midi), [72, 79, 76]);
+  const slow = resolveSong(spec("C5 - - - ~G5 - - - . . . . . . . .", { glide: 0.3 }));
+  close(slow.events[0].bends[0].glide, 0.3, 1e-9);
+  // The rendered pitch moves from C5 to G5.
+  const r = renderSong(song);
+  const a = analyze(r.samples.subarray(0, Math.round(0.45 * 44100)), 44100);
+  const b = analyze(r.samples.subarray(Math.round(0.7 * 44100), Math.round(0.95 * 44100)), 44100);
+  assert.deepEqual([a.pitchPath, b.pitchPath], [["C5"], ["G5"]]);
+  assert.throws(() => spec(". . . . ~G5 - - - . . . . . . . ."), /bar 1 step 5: "~" glides from the note that is sounding/);
+  assert.throws(() => spec("C5+E5 - - - ~G5 - - - . . . . . . . ."), /a glide starts from a single note/);
+});
+
+test("arpeggios: one voice cycling the notes; counted as the chord", () => {
+  const song = resolveSong(
+    parseSongSpec({ tempo: 120, stereo: false, key: "C major", instruments: { a: { preset: "chip-arp" } }, patterns: { A: { a: ["C5,E5,G5 - - - - - - - - - - - - - - -"] } }, sequence: ["A"], loop: false }),
+  );
+  const e = song.events[0];
+  assert.ok(e.arp);
+  assert.deepEqual(noteSpans(e).map((s) => s.weight), [1 / 3, 1 / 3, 1 / 3]);
+  assert.match(harmonyText(song), /C \(I\)/);
+  assert.throws(
+    () => parseSongSpec({ tempo: 120, instruments: { a: { preset: "chip-arp" } }, patterns: { A: { a: ["C5,E5+G5 - - - - - - - - - - - - - - -"] } }, sequence: ["A"] }),
+    /use "\+" for a chord or "," for an arpeggio, not both/,
+  );
+});
+
+test("MIDI splits glides into consecutive notes", () => {
+  const spec = parseSongSpec({ tempo: 120, instruments: { lead: { preset: "chip-square" } }, patterns: { A: { lead: ["C5 - - - ~G5 - - - . . . . . . . ."] } }, sequence: ["A"], loop: false });
+  const mid = buildSongExport(spec, "g", { format: "midi" })[0].data;
+  const ons: number[] = [];
+  for (let i = 14; i < mid.length - 2; i++) if ((mid[i] & 0xf0) === 0x90 && mid[i + 2] > 0 && mid[i + 1] < 128) ons.push(mid[i + 1]);
+  assert.deepEqual(ons, [72, 79]);
 });
