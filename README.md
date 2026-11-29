@@ -29,7 +29,9 @@ Sounds that repeat get **variations**. Put `{"rand": [min, max]}` or `{"pick": [
 
 ### Music
 
-Songs are tracker-style: instruments (built-in chip, synth and keys presets, your own sfx layers, or sound effects from the workspace: `{"sound": "drums/kick"}`, linked live, so editing the sound changes every song that uses it), patterns written as rows of steps (`"A4 - - - C5 - E5 -"`, chords as `"C4+E4+G4"`, fast chip arpeggios as `"C4,E4,G4"`, glides as `"~E4"`, drums as `"k . h . s . h ."`), and a sequence. A key works like Dotquill's palette lock: notes outside it are flagged with their bar and step. Songs are stereo (pan per instrument, wide reverb, ping-pong echoes; or mono on request), loop seamlessly with an optional intro that plays once, and export as WAV with loop points or as MIDI. Demos: an 8-bit overworld theme, a calm village, a dark dungeon and a victory jingle.
+Songs are tracker-style: instruments (built-in chip, synth and keys presets, your own sfx layers, or sound effects from the workspace: `{"sound": "drums/kick"}`, linked live, so editing the sound changes every song that uses it), patterns written as rows of steps (`"A4 - - - C5 - E5 -"`, chords as `"C4+E4+G4"`, fast chip arpeggios as `"C4,E4,G4"`, glides as `"~E4"`, drums as `"k . h . s . h ."`), and a sequence. A key works like Dotquill's palette lock: notes outside it are flagged with their bar and step. Songs are stereo (pan per instrument, wide reverb, ping-pong echoes; or mono on request), loop seamlessly with an optional intro that plays once, and export as WAV with loop points or as MIDI. Demos: an 8-bit overworld theme, a calm village, a dark dungeon, a victory jingle and an adaptive overworld.
+
+**Adaptive music.** A song can be split into stems (base, drums, lead) with intensity levels that fade them in and out, and can hold more clips of the same piece (explore, battle, a drum fill) with transition rules: switch at the next bar or beat, from the start or the same position, with a fade or through a fill. The player previews it the way the game will play it, and `godot-adaptive` exports it for Godot 4.3+ as an `AudioStreamSynchronized` or `AudioStreamInteractive` with a small player script.
 
 ![Piano roll as Claude sees it: the dungeon demo with pad chords, a bell melody, bass, drum lanes, sections, the loop start and the mix waveform](docs/song.png)
 
@@ -110,10 +112,10 @@ Player keys: `space` play, `1`–`9` variation, `r` random (with pitch jitter), 
 | `create_song` | New song from a demo or a full spec; returns the chords by bar, part ranges, notes outside the key and the level. |
 | `get_song` | The song spec as JSON, one string per bar. |
 | `edit_song` | Replace the song or set paths (`patterns.A.lead.2` = bar 3 of that line, `sequence`, `tempo`). Miscounted bars are rejected with the bar number. |
-| `render_preview` | Sounds: waveform, dB level, spectrogram and timeline; `layers` lanes, `variations` grid, `from`/`to` zoom. Songs: piano roll and mix, `fromBar`/`toBar`. |
+| `render_preview` | Sounds: waveform, dB level, spectrogram and timeline; `layers` lanes, `variations` grid, `from`/`to` zoom. Songs: piano roll and mix, `fromBar`/`toBar`, `clip`. |
 | `audit` | Problems across all variations. |
-| `play` | Plays a sound in the player: one variation, `random` or `sequence`. |
-| `export` | `wav` or `godot-randomizer`; sample rate, bit depth, subset of variations, random pitch/volume. Songs: `wav` (loop points) or `midi`. |
+| `play` | Plays a sound in the player: one variation, `random` or `sequence`; adaptive songs at a `clip` and `intensity`. |
+| `export` | `wav` or `godot-randomizer`; sample rate, bit depth, subset of variations, random pitch/volume. Songs: `wav` (loop points), `midi` or `godot-adaptive`. |
 | `manage_sound` | Duplicate, rename, delete (to trash), undo, notes. |
 | `analyze_wav` | Measures and previews any WAV file. |
 | `open_player` | Opens the player in the browser. |
@@ -170,6 +172,17 @@ A song (`*.song.json`, guide topic `music`):
 - Re-exporting keeps the `.tres` uid, so scenes that use it stay linked.
 - Loops (fire, rain, wind…) export with loop points in the WAV; Godot's default import (Loop Mode "Detect From WAV") loops them.
 - Songs export the same way, with the loop starting after the intro: put the WAV on an `AudioStreamPlayer` (bus "Music") and it plays the intro once, then loops.
+
+### Adaptive music
+
+`godot-adaptive` writes a WAV per clip and stem, `<name>.tres` and `tonequill_music.gd`. Put the `.tres` on an `AudioStreamPlayer` (bus "Music"), attach the script, and drive it from the game:
+
+```gdscript
+$Music.set_intensity("combat")   # fades stems in and out (fade_time 1.5 s)
+$Music.switch_to("battle")       # waits for the next bar, plays the fill, then the battle loop
+```
+
+Songs with stems only become an `AudioStreamSynchronized`; songs with clips become an `AudioStreamInteractive` whose transitions come from the song. WAV files carry no tempo, so each clip is wrapped in `tonequill_clip.gd`, which gives Godot the BPM and bar length; that is what lets a switch wait for the bar line. Checked with Godot 4.7: switches land on the bar, fills play in between, intensity fades the stems.
 
 Other engines: export `wav` and pick a random file on each play.
 

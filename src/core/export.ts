@@ -1,10 +1,11 @@
-/** Game-ready exports: WAV files and Godot AudioStreamRandomizer resources. */
+/** Game-ready exports: WAV files, Godot AudioStreamRandomizer resources, MIDI and adaptive music. */
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { songToMidi } from "./midi.ts";
 import type { SfxSpec } from "./sfx.ts";
-import { resolveSong, type SongSpec, type SoundLibrary } from "./song.ts";
-import { renderSong } from "./songsynth.ts";
+import { adaptiveTres, CLIP_SCRIPT, MUSIC_SCRIPT, type AdaptiveClipFiles } from "./godot.ts";
+import { adaptiveOf, resolveSong, type SongSpec, type SoundLibrary } from "./song.ts";
+import { renderClips, renderSong } from "./songsynth.ts";
 import { renderSpec } from "./synth.ts";
 import { encodeWav, type BitDepth } from "./wav.ts";
 
@@ -81,21 +82,59 @@ export function buildExport(spec: SfxSpec, name: string, o: ExportOptions): Expo
   return files;
 }
 
-export const SONG_EXPORT_FORMATS = ["wav", "midi"] as const;
+export const SONG_EXPORT_FORMATS = ["wav", "midi", "godot-adaptive"] as const;
 export type SongExportFormat = (typeof SONG_EXPORT_FORMATS)[number];
 
 /** A song as one WAV (loop points from the loop start to the end) or a MIDI file. */
 export function buildSongExport(
   spec: SongSpec,
   name: string,
-  o: { format: SongExportFormat; sampleRate?: number; bitDepth?: BitDepth; sounds?: SoundLibrary },
+  o: { format: SongExportFormat; sampleRate?: number; bitDepth?: BitDepth; sounds?: SoundLibrary; resDir?: string | null },
 ): ExportFile[] {
+  if (o.format === "godot-adaptive") return buildAdaptiveExport(spec, name, o);
   const song = resolveSong(spec, o.sounds);
   if (o.format === "midi") return [{ path: `${name}.mid`, data: songToMidi(song), mime: "audio/midi" }];
   const r = renderSong(song, { sampleRate: o.sampleRate });
   const loop = r.loopStart !== null;
   const data = encodeWav(r.stereo ? [r.stereo.l, r.stereo.r] : r.samples, r.sampleRate, o.bitDepth ?? 16, loop ? { loop, loopStart: r.loopStart! * r.sampleRate } : {});
   return [{ path: `${name}.wav`, data, mime: "audio/wav" }];
+}
+
+/**
+ * Adaptive music for Godot: a WAV per clip and stem (name_battle_drums.wav), name.tres (an
+ * AudioStreamSynchronized of the stems, or an AudioStreamInteractive of the clips with the song's
+ * transitions) and the scripts it needs (tonequill_clip.gd, tonequill_music.gd) next to it.
+ */
+function buildAdaptiveExport(spec: SongSpec, name: string, o: { sampleRate?: number; bitDepth?: BitDepth; sounds?: SoundLibrary; resDir?: string | null }): ExportFile[] {
+  const ad = adaptiveOf(spec);
+  if (!ad.stems && ad.clips.length === 1) throw new Error('"godot-adaptive" needs stems or clips (guide topic "adaptive"); a plain song exports as "wav".');
+  const renders = renderClips(spec, o.sounds, { sampleRate: o.sampleRate, stems: true });
+  const multi = renders.length > 1;
+  const files: ExportFile[] = [];
+  const clips: AdaptiveClipFiles[] = renders.map((c) => {
+    const r = c.render;
+    const loop = r.loopStart !== null;
+    const wavOpts = loop ? { loop, loopStart: r.loopStart! * r.sampleRate } : {};
+    // Stems that are silent in this clip are left out of it.
+    const sounding = r.stems.filter((st) => st.peakDb > -120);
+    const parts = ad.stems ? (sounding.length ? sounding : r.stems.slice(0, 1)) : [null];
+    const wavs = parts.map((st) => {
+      const p = `${name}${multi ? `_${c.name}` : ""}${st ? `_${st.name}` : ""}.wav`;
+      const channels = st ? st.channels : r.stereo ? [r.stereo.l, r.stereo.r] : [r.samples];
+      files.push({ path: p, data: encodeWav(channels, r.sampleRate, o.bitDepth ?? 16, wavOpts), mime: "audio/wav" });
+      return { stem: st?.name ?? null, path: p };
+    });
+    return { name: c.name, beats: c.song.bars * c.song.beats, loops: loop, wavs };
+  });
+  const dir = path.posix.dirname(name);
+  const inDir = (f: string) => (dir === "." ? f : `${dir}/${f}`);
+  const ref = (p: string) => (o.resDir ? `${o.resDir}${p}` : path.posix.relative(dir === "." ? "" : dir, p));
+  const clipScript = inDir("tonequill_clip.gd");
+  const tres = adaptiveTres(ad, clips, { tempo: spec.tempo, beatsPerBar: spec.beats ?? 4, clipScript, ref });
+  files.push({ path: `${name}.tres`, data: Buffer.from(tres), mime: "text/plain" });
+  if (multi) files.push({ path: clipScript, data: Buffer.from(CLIP_SCRIPT), mime: "text/plain" });
+  files.push({ path: inDir("tonequill_music.gd"), data: Buffer.from(MUSIC_SCRIPT), mime: "text/plain" });
+  return files;
 }
 
 /** Finds the Godot project containing dir and returns dir as a res:// folder ("res://sfx/"), or null. */

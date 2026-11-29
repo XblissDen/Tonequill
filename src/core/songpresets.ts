@@ -140,4 +140,38 @@ export const SONG_PRESETS: Record<string, SongSpec> = {
   },
 };
 
+// Adaptive music: the chip-adventure overworld as "main", with stems for three intensity levels and a
+// battle clip in the relative minor, entered through a one-bar snare roll.
+SONG_PRESETS["adaptive-overworld"] = {
+  ...structuredClone(SONG_PRESETS["chip-adventure"]),
+  notes:
+    "Adaptive 8-bit overworld: stems base (bass, arpeggios), drums and lead for three intensity levels; a battle clip in A minor (i–VI–III–VII) entered through a snare-roll fill. Export as godot-adaptive.",
+  patterns: {
+    A: structuredClone(SONG_PRESETS["chip-adventure"].patterns.A),
+    battle: {
+      lead: ["A5 - - - E6 - - - D6 - C6 - B5 - C6 -", "A5 - - - F5 - - - A5 - C6 - F6 - E6 -", "E6 - - - C6 - - - G5 - C6 - E6 - G6 -", "F6 - E6 - D6 - B5 - G5 - - - B5 - D6 -"],
+      arp: [
+        "A4,C5,E5 - - - A4,C5,E5 - - - A4,C5,E5 - - - A4,C5,E5 - - -",
+        "F4,A4,C5 - - - F4,A4,C5 - - - F4,A4,C5 - - - F4,A4,C5 - - -",
+        "C5,E5,G5 - - - C5,E5,G5 - - - C5,E5,G5 - - - C5,E5,G5 - - -",
+        "G4,B4,D5 - - - G4,B4,D5 - - - G4,B4,D5 - - - G4,B4,D5 - - -",
+      ],
+      bass: ["A2 - A3 - A2 - A3 - A2 - A3 - A2 - A3 -", "F2 - F3 - F2 - F3 - F2 - F3 - F2 - F3 -", "C3 - C4 - C3 - C4 - C3 - C4 - C3 - C4 -", "G2 - G3 - G2 - G3 - G2 - B2 - D3 - G2 -"],
+      drums: ["k+c h h h s h h h k h k h s h h h", "k h h h s h h h k h k h s h h h", "k h h h s h h h k h k h s h h h", "k h h h s h h h s s s s s! s! s! s!"],
+    },
+    fill: {
+      lead: ["B4 - - - C5 - - - D5 - - - E5 - - -"],
+      bass: ["E2 E2 E2 E2 E2 E2 E2 E2 E3 E3 E3 E3 E3 E3 E3 E3"],
+      drums: ["k+s . s . k+s . s . k+s s s s s! s! s! s!"],
+    },
+  },
+  stems: { base: ["bass", "arp"], drums: ["drums"], lead: ["lead"] },
+  intensity: { calm: ["base"], explore: ["base", "drums"], full: ["base", "drums", "lead"] },
+  clips: { battle: { sequence: ["battle", "battle"] }, fill: { sequence: ["fill"], loop: false, next: "battle" } },
+  transitions: [
+    { to: "battle", via: "fill" },
+    { from: "battle", to: "main", fade: "out", beats: 2 },
+  ],
+};
+
 export const SONG_PRESET_NAMES = Object.keys(SONG_PRESETS);

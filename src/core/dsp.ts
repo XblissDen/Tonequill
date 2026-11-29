@@ -363,6 +363,18 @@ export function scale(x: Float32Array, g: number): void {
  * both channels get the same gain (from the louder one), so the stereo image does not shift.
  */
 export function limit(x: Float32Array, sr: number, ceiling: number, linked?: Float32Array): void {
+  const env = limiterGain(x, sr, ceiling, linked);
+  for (const ch of linked ? [x, linked] : [x]) {
+    for (let i = 0; i < ch.length; i++) {
+      const v = ch[i] * (env[i] ?? 1);
+      // Safety: no sample above the ceiling.
+      ch[i] = Math.abs(v) > ceiling ? Math.sign(v) * ceiling : v;
+    }
+  }
+}
+
+/** The limiter's gain curve for x (and linked), without applying it: song stems reuse the mix's curve. */
+export function limiterGain(x: Float32Array, sr: number, ceiling: number, linked?: Float32Array): Float32Array {
   const look = Math.max(1, Math.round(0.003 * sr));
   const rel = Math.exp(-1 / (0.06 * sr));
   const need = new Float32Array(x.length);
@@ -382,15 +394,14 @@ export function limit(x: Float32Array, sr: number, ceiling: number, linked?: Flo
   const w = look + 1;
   let sum = w; // the window starts full of 1s
   let env = 1;
+  const out = new Float32Array(x.length);
   for (let i = 0; i < x.length; i++) {
     sum += hold[i] - (i >= w ? hold[i - w] : 1);
     const target = Math.min(1, sum / w);
     env = target < env ? target : target + (env - target) * rel;
-    x[i] *= env;
-    if (linked && i < linked.length) linked[i] *= env;
+    out[i] = env;
   }
-  // Safety: no sample above the ceiling.
-  for (const ch of linked ? [x, linked] : [x]) for (let i = 0; i < ch.length; i++) if (Math.abs(ch[i]) > ceiling) ch[i] = Math.sign(ch[i]) * ceiling;
+  return out;
 }
 
 /** Trims silence after the last sample above -60 dB (relative to the peak) and fades the cut. */

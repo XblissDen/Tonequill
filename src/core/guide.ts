@@ -272,7 +272,38 @@ Stereo (songs are stereo by default; sound effects stay mono for the engine to p
 
 Reading the results: the summary gives "Harmony by bar" (chord names and roman numerals in the key; "G7 → C" when the chord changes mid-bar), "Parts" (range and notes per beat), notes outside the key with their bar and step, and the level. render_preview: the piano roll (one color per instrument, drum hits per kit key, soft hits grey, darker rows outside the key, sections and the loop start on top) and the mix waveform; fromBar/toBar zoom in.
 
-Cheat sheet: C major chords I C, ii Dm, iii Em, IV F, V G, vi Am, vii° Bdim. A minor: i Am, ii° Bdim, III C, iv Dm, v Em (V E with G# in harmonic minor), VI F, VII G. Intervals in semitones: 3 minor third, 4 major third, 5 fourth, 7 fifth, 12 octave.`,
+Cheat sheet: C major chords I C, ii Dm, iii Em, IV F, V G, vi Am, vii° Bdim. A minor: i Am, ii° Bdim, III C, iv Dm, v Em (V E with G# in harmonic minor), VI F, VII G. Intervals in semitones: 3 minor third, 4 major third, 5 fourth, 7 fifth, 12 octave.
+
+Adaptive music (stems that fade with intensity, clips that switch on the bar): topic adaptive.`,
+
+  adaptive: `# Adaptive music
+Music that follows play: layers join as tension rises (stems + intensity), and sections change with the situation (clips + transitions). Both live in one song; the player previews them as the game will play them, and export "godot-adaptive" builds them for Godot. Demo: create_song preset "adaptive-overworld".
+
+Stems and intensity (vertical layering):
+  "stems": {"base": ["bass", "pad"], "drums": ["drums"], "lead": ["lead", "arp"]},
+  "intensity": {"calm": ["base"], "explore": ["base", "drums"], "combat": ["base", "drums", "lead"]}
+- Every instrument goes in one stem. Stems get the mix's master fx, gain and limiter, so all of them together are the full mix (master drive and crush are the exception).
+- Levels go from calm to intense; the first is the default. The summary gives each level's loudness: a stem of sustained parts (melody, pads) should add 2–6 dB so the change is felt; drums add energy that the number barely shows (short hits).
+- Arrange so each level works on its own: the base carries harmony and pulse; each stem adds one role (groove, melody, counter-melody, percussion). Keep the melody out of the base.
+
+Clips and transitions (horizontal):
+  "clips": {"battle": {"sequence": ["B1", "B2"]}, "fill": {"sequence": ["F"], "loop": false, "next": "battle"}},
+  "transitions": [{"to": "battle", "via": "fill"}, {"from": "battle", "to": "main", "fade": "out", "beats": 2}]
+- A clip is another sequence of the same song (same instruments, patterns, tempo and key) with its own loop. The song's own sequence is clip "main". Clips play at main's gain, so a calm clip stays calm next to a battle.
+- next: what a one-shot clip (loop false) goes on to: a stinger back to main, an intro into a loop.
+- A transition: at "bar" (default: the next bar line), "beat", "now" or "end" (when the clip ends); start "start" (default) or "same" (keep the position: arrangements of the same length, e.g. explore and explore-tense); fade "out" (default: the old clip fades, the new starts full), "cross", "in", "none", over beats (default 1); via: a one-shot clip in between (a drum fill, a riser).
+- The most specific rule wins: from → to, from → any, any → to, any → any.
+- Craft: switches can land on any bar line, so keep every bar of a loop ready to hand over (no long held notes across the loop end). A battle clip wants its own pulse (busier drums, eighth-note bass, the relative minor); a fill wants a rise (snare roll, a pedal on V, a line climbing into the next clip's first note).
+
+Listening: the player's Adaptive panel has intensity buttons (stems fade over 1.5 s) and clip buttons (switches follow the transitions); play {name, clip, intensity} starts it there for the user.
+
+Godot (4.3+): export "godot-adaptive" writes
+- <name>_<clip>_<stem>.wav (loop points; silent stems are left out), and <name>.tres: an AudioStreamSynchronized of the stems (no clips) or an AudioStreamInteractive of the clips with the transitions. Each clip is wrapped in tonequill_clip.gd, which tells Godot the tempo: WAV files carry none, and without it Godot cannot wait for the bar line.
+- tonequill_music.gd: attach it to an AudioStreamPlayer (bus "Music") with the .tres as its stream, then
+    $Music.set_intensity("combat")   # fades stems (fade_time 1.5 s)
+    $Music.switch_to("battle")       # follows the transitions; starts playing if stopped
+    $Music.current_clip()
+  Without it: stream.set_sync_stream_volume(i, db) and get_stream_playback().switch_to_clip_by_name("battle").`,
 };
 
 export const GUIDE_TOPICS = Object.keys(GUIDE);

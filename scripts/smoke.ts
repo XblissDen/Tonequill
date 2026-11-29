@@ -53,7 +53,7 @@ async function call(name: string, args: Record<string, unknown>, expectError = f
   return text;
 }
 
-const SCRATCH = ["smoke/coin", "smoke/zap", "smoke/zap2", "smoke/zap-renamed", "smoke/steps", "smoke/theme", "smoke/theme2", "smoke/kick", "smoke/kick2", "smoke/groove"];
+const SCRATCH = ["smoke/coin", "smoke/zap", "smoke/zap2", "smoke/zap-renamed", "smoke/steps", "smoke/theme", "smoke/theme2", "smoke/kick", "smoke/kick2", "smoke/groove", "smoke/adaptive"];
 for (const n of SCRATCH) await client.callTool({ name: "manage_sound", arguments: { action: "delete", name: n } });
 
 const tools = (await client.listTools()).tools.map((t) => t.name);
@@ -195,6 +195,23 @@ has(t, "songs smoke/groove use it");
 t = await call("render_preview", { name: "smoke/groove" }, true);
 has(t, 'no sound effect "smoke/kick2"');
 await call("manage_sound", { action: "delete", name: "smoke/groove" }, false, true);
+
+// ---- adaptive music ----
+await call("guide", { topic: "adaptive" }, false, true);
+t = await call("create_song", { name: "smoke/adaptive", preset: "adaptive-overworld", overwrite: true });
+has(t, "Intensity: calm");
+has(t, 'Clip "battle": 8 bars');
+has(t, "any → battle: at the next bar, from the start, fade out 1 beat, via fill");
+t = await call("edit_song", { name: "smoke/adaptive", set: [{ path: "intensity.calm", value: ["nope"] }] }, true);
+has(t, 'intensity.calm: no stem "nope"');
+await call("render_preview", { name: "smoke/adaptive", clip: "battle" });
+t = await call("export", { name: "smoke/adaptive", format: "godot-adaptive" });
+has(t, "adaptive_battle_lead.wav");
+has(t, "tonequill_music.gd");
+t = await call("play", { name: "smoke/adaptive", clip: "battle", intensity: "full" });
+assert.match(t, /disabled/);
+await call("play", { name: "presets/coin", clip: "battle" }, true);
+await call("export", { name: "smoke/theme", format: "godot-adaptive" }, true);
 
 for (const p of SONG_PRESET_NAMES) await call("create_song", { name: `songs/${p}`, preset: p, overwrite: true }, false, true);
 for (const p of PRESET_NAMES) await call("create_sfx", { name: `presets/${p}`, preset: p, overwrite: true }, false, true);

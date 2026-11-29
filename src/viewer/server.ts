@@ -9,9 +9,9 @@ import { buildExport, buildSongExport, EXPORT_FORMATS, findGodotResDir, SONG_EXP
 import { renderStrip } from "../core/preview.ts";
 import { buildReport } from "../core/report.ts";
 import { docFromJSON, layerNames, newDoc, parseSpec, resolveSfx, type SfxDoc } from "../core/sfx.ts";
-import { newSongDoc, resolveSong, type SongDoc } from "../core/song.ts";
+import { MAIN_CLIP, newSongDoc, resolveSong, type SongDoc } from "../core/song.ts";
 import { buildSongReport, harmonyText } from "../core/songreport.ts";
-import { renderSong } from "../core/songsynth.ts";
+import { renderClips, renderSong } from "../core/songsynth.ts";
 import { renderPianoRoll } from "../core/songview.ts";
 import { EXTS, kindOfFile, META_DIR, validateName, type Workspace } from "../core/store.ts";
 import { render } from "../core/synth.ts";
@@ -196,6 +196,17 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
         const rep = buildSongReport(doc.spec, doc.sounds);
         const { song, render: r } = rep;
         const names = Object.keys(song.instruments);
+        const ad = rep.adaptive;
+        const clipInfo = [{ name: MAIN_CLIP, next: null, song, render: r }, ...rep.clips].map((c) => ({
+          name: c.name,
+          next: c.next,
+          bars: c.song.bars,
+          duration: c.render.duration,
+          loopStart: c.render.loopStart,
+          loudness: c.render.loudness,
+          // Stems with notes in this clip (the export leaves silent ones out too).
+          stems: ad.stems ? Object.entries(ad.stems).filter(([, insts]) => c.song.events.some((e) => insts.includes(e.channel))).map(([n]) => n) : [],
+        }));
         const source = (n: string) => {
           const i = doc.spec.instruments[n];
           return i.preset ?? i.sound ?? (song.instruments[n].kind === "drums" ? "kit" : "custom");
@@ -215,6 +226,10 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
           key: song.key?.name ?? null,
           bars: song.bars,
           harmony: harmonyText(song),
+          adaptive:
+            ad.stems || ad.clips.length > 1
+              ? { stems: ad.stems ? Object.keys(ad.stems) : [], levels: rep.levels, clips: clipInfo, transitions: ad.transitions, beats: song.beats }
+              : null,
           layers: names.map((n) => ({ name: n, wave: source(n), muted: false })),
           target: song.master.level,
           renders: [
@@ -275,6 +290,31 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
       if ((p === "/api/render.wav" || p === "/api/strip.png") && ws.kindOf(url.searchParams.get("name") ?? "") === "song") {
         const name = validateName(url.searchParams.get("name") ?? "");
         const doc = await ws.loadSong(name);
+        const clip = url.searchParams.get("clip");
+        if (clip) {
+          // Adaptive preview: one clip, its full mix or one stem ("stem" param).
+          const stem = url.searchParams.get("stem") ?? "";
+          const w = url.searchParams.get("w") ?? "";
+          const base = `${name}|${songStamp(doc)}|clip:${clip}`;
+          const key = p === "/api/render.wav" ? `wav|${base}|${stem}` : `png|${base}|${w}`;
+          let data = cache.get(key);
+          if (!data) {
+            const [c] = renderClips(doc.spec, doc.sounds, { stems: p === "/api/render.wav", only: clip });
+            const r = c.render;
+            const wav = (channels: Float32Array[]) =>
+              encodeWav(channels, r.sampleRate, 16, r.loopStart !== null ? { loop: true, loopStart: r.loopStart * r.sampleRate } : {});
+            if (p === "/api/render.wav") {
+              // Every stem of the clip at once: the player asks for all of them.
+              for (const st of r.stems) cached(`wav|${base}|${st.name}`, () => wav(st.channels));
+              data = cached(key, () => (stem ? cache.get(`wav|${base}|${stem}`) : undefined) ?? wav(r.stereo ? [r.stereo.l, r.stereo.r] : [r.samples]));
+            } else {
+              data = cached(key, () => renderPianoRoll(c.song, { bare: true, width: Number(w) || 900, samples: r.samples, sampleRate: r.sampleRate }));
+            }
+          }
+          res.writeHead(200, { "Content-Type": p.endsWith(".wav") ? "audio/wav" : "image/png", "Cache-Control": "no-store" });
+          res.end(data);
+          return;
+        }
         const song = resolveSong(doc.spec, doc.sounds);
         const names = Object.keys(song.instruments);
         const mute = parseMute(url.searchParams.get("mute")).map((i) => names[i]).filter(Boolean);
@@ -379,9 +419,16 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
       const body = (await readBody(req)) as { name?: string; format?: string };
       const name = validateName(body.name ?? "");
       if (ws.kindOf(name) === "song") {
-        if (!SONG_EXPORT_FORMATS.includes(body.format as SongExportFormat)) throw new HttpError(400, "Songs export as wav or midi");
+        if (!SONG_EXPORT_FORMATS.includes(body.format as SongExportFormat)) throw new HttpError(400, "Songs export as wav, midi or godot-adaptive");
         const doc = await ws.loadSong(name);
-        const paths = await writeExport(buildSongExport(doc.spec, name, { format: body.format as SongExportFormat, sounds: doc.sounds }), ws.exportsDir);
+        const resDir = body.format === "godot-adaptive" ? await findGodotResDir(ws.exportsDir) : null;
+        let files;
+        try {
+          files = buildSongExport(doc.spec, name, { format: body.format as SongExportFormat, sounds: doc.sounds, resDir });
+        } catch (e) {
+          throw new HttpError(400, (e as Error).message);
+        }
+        const paths = await writeExport(files, ws.exportsDir);
         return sendJSON(res, 200, { paths: paths.map((x) => path.relative(ws.root, x).replace(/\\/g, "/")) });
       }
       if (!EXPORT_FORMATS.includes(body.format as ExportFormat)) throw new HttpError(400, "Unknown format");

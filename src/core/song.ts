@@ -50,6 +50,34 @@ export const zInstrument = z
 
 const zLine = z.union([z.string(), z.array(z.string()).min(1)]);
 
+const zLoop = z
+  .union([z.boolean(), z.number().int().min(0)])
+  .optional()
+  .describe("Where the loop restarts, as an index into sequence (default 0: the whole song loops; 1 = after a one-pattern intro; false = no loop).");
+
+const zClip = z
+  .object({
+    sequence: z.array(z.string()).min(1).max(512).describe("Pattern names in play order."),
+    loop: zLoop,
+    next: z.string().optional().describe('Clip that follows when this one ends (loop false only): a stinger or fill going back to "main".'),
+  })
+  .strict();
+
+export const TRANSITION_AT = ["now", "beat", "bar", "end"] as const;
+export const TRANSITION_FADES = ["none", "in", "out", "cross"] as const;
+
+const zTransition = z
+  .object({
+    from: z.string().optional().describe('Clip it applies from, or "any" (default).'),
+    to: z.string().optional().describe('Clip it applies to, or "any" (default).'),
+    at: z.enum(TRANSITION_AT).optional().describe('When the switch happens: "bar" (default: the next bar line), "beat", "now", or "end" (when the clip ends).'),
+    start: z.enum(["start", "same"]).optional().describe('"start" (default) plays the new clip from its beginning; "same" keeps the position (for arrangements of the same length).'),
+    fade: z.enum(TRANSITION_FADES).optional().describe('"out" (default with start: the old clip fades), "cross" (default with same), "in", "none".'),
+    beats: z.number().min(0).max(64).optional().describe("Fade length in beats (default 1)."),
+    via: z.string().optional().describe("A one-shot clip (loop false) played in between: a fill or a riser."),
+  })
+  .strict();
+
 export const zSongSpec = z
   .object({
     notes: z.string().max(4000).optional(),
@@ -63,15 +91,26 @@ export const zSongSpec = z
     instruments: z.record(z.string(), zInstrument),
     patterns: z.record(z.string(), z.record(z.string(), zLine)),
     sequence: z.array(z.string()).min(1).max(512).describe("Pattern names in play order."),
-    loop: z
-      .union([z.boolean(), z.number().int().min(0)])
+    loop: zLoop,
+    stems: z
+      .record(z.string(), z.array(z.string()).min(1))
       .optional()
-      .describe("Where the loop restarts, as an index into sequence (default 0: the whole song loops; 1 = after a one-pattern intro; false = no loop)."),
+      .describe('Adaptive layers: stem → instruments, e.g. {"base": ["bass", "pad"], "drums": ["drums"], "lead": ["lead"]}. Every instrument in one stem; each stem exports as its own WAV, played in sync.'),
+    intensity: z
+      .record(z.string(), z.array(z.string()))
+      .optional()
+      .describe('Intensity levels, calm to intense → the stems that play, e.g. {"calm": ["base"], "explore": ["base", "drums"], "combat": ["base", "drums", "lead"]}. The first is the default.'),
+    clips: z
+      .record(z.string(), zClip)
+      .optional()
+      .describe('More sections of the piece to switch between in game (explore → combat): own sequence and loop; instruments, patterns and tempo are shared. The song\'s own sequence is clip "main".'),
+    transitions: z.array(zTransition).max(64).optional().describe("How clips switch (default: any → any at the next bar, from the start, the old clip fading out over 1 beat)."),
     master: zMaster.optional(),
   })
   .strict();
 
 export type SongSpec = z.infer<typeof zSongSpec>;
+export type TransitionSpec = z.infer<typeof zTransition>;
 export type InstrumentSpec = z.infer<typeof zInstrument>;
 
 export interface NoteEvent {
@@ -142,7 +181,34 @@ export interface Song {
   loopStart: number | null;
   loopBar: number | null;
   master: Sfx["master"];
+  /** The clip this is: "main" (the song's own sequence) or a name from clips. */
+  clip: string;
 }
+
+/** A transition with its defaults filled in. */
+export interface Transition {
+  from: string;
+  to: string;
+  at: (typeof TRANSITION_AT)[number];
+  start: "start" | "same";
+  fade: (typeof TRANSITION_FADES)[number];
+  beats: number;
+  via: string | null;
+}
+
+/** The adaptive parts of a song: stems, intensity levels, clips and transitions. */
+export interface Adaptive {
+  /** Stem → instruments; null when the song has no stems. */
+  stems: Record<string, string[]> | null;
+  /** Intensity levels in order → stems that play. */
+  intensity: { name: string; stems: string[] }[];
+  /** "main" first, then the clips, with what follows a one-shot. */
+  clips: { name: string; next: string | null }[];
+  transitions: Transition[];
+}
+
+export const MAIN_CLIP = "main";
+export const DEFAULT_TRANSITION: Transition = { from: "any", to: "any", at: "bar", start: "start", fade: "out", beats: 1, via: null };
 
 function hasRandom(v: unknown): boolean {
   const s = JSON.stringify(v);
@@ -351,10 +417,104 @@ export function parseSongSpec(input: unknown, sounds?: SoundLibrary): SongSpec {
   const r = zSongSpec.safeParse(input);
   if (!r.success) throw new Error(`Invalid song spec:\n${formatZodError(r.error)}`);
   resolveSong(r.data, sounds);
+  const ad = adaptiveOf(r.data);
+  for (const c of ad.clips) if (c.name !== MAIN_CLIP) resolveSong(r.data, sounds, c.name);
   return r.data;
 }
 
-export function resolveSong(spec: SongSpec, sounds?: SoundLibrary): Song {
+/** Validates and fills in the adaptive parts of a song (stems, intensity, clips, transitions). */
+export function adaptiveOf(spec: SongSpec): Adaptive {
+  const insts = Object.keys(spec.instruments);
+  let stems: Adaptive["stems"] = null;
+  if (spec.stems) {
+    const names = Object.keys(spec.stems);
+    if (!names.length) fail("stems", "add at least one stem, or leave stems out.");
+    if (names.length > 8) fail("stems", "at most 8 stems.");
+    const owner = new Map<string, string>();
+    for (const [stem, list] of Object.entries(spec.stems)) {
+      if (!NAME_RE.test(stem)) fail(`stems.${stem}`, "stem names are letters, digits, - and _ (start with a letter).");
+      for (const i of list) {
+        if (!spec.instruments[i]) fail(`stems.${stem}`, `no instrument "${i}" (instruments: ${insts.join(", ")}).`);
+        if (owner.has(i)) fail(`stems.${stem}`, `"${i}" is already in stem "${owner.get(i)}"; an instrument belongs to one stem.`);
+        owner.set(i, stem);
+      }
+    }
+    const loose = insts.filter((i) => !owner.has(i));
+    if (loose.length) fail("stems", `every instrument needs a stem; missing: ${loose.join(", ")}.`);
+    stems = spec.stems;
+  }
+
+  const intensity: Adaptive["intensity"] = [];
+  if (spec.intensity) {
+    if (!stems) fail("intensity", "intensity levels switch stems on and off; add stems first.");
+    const levels = Object.entries(spec.intensity);
+    if (levels.length > 8) fail("intensity", "at most 8 levels.");
+    for (const [name, list] of levels) {
+      if (!NAME_RE.test(name)) fail(`intensity.${name}`, "level names are letters, digits, - and _ (start with a letter).");
+      for (const st of list) if (!stems[st]) fail(`intensity.${name}`, `no stem "${st}" (stems: ${Object.keys(stems).join(", ")}).`);
+      intensity.push({ name, stems: [...new Set(list)] });
+    }
+  }
+
+  const clips: Adaptive["clips"] = [{ name: MAIN_CLIP, next: null }];
+  const extra = Object.entries(spec.clips ?? {});
+  if (extra.length > 15) fail("clips", "at most 15 clips besides main.");
+  const clipNames = [MAIN_CLIP, ...extra.map(([n]) => n)];
+  const loops = (name: string) => (name === MAIN_CLIP ? spec.loop : spec.clips![name].loop) !== false;
+  for (const [name, c] of extra) {
+    if (name === MAIN_CLIP) fail("clips.main", '"main" is the song\'s own sequence; pick another name.');
+    if (!NAME_RE.test(name)) fail(`clips.${name}`, "clip names are letters, digits, - and _ (start with a letter).");
+    if (c.next !== undefined) {
+      if (!clipNames.includes(c.next)) fail(`clips.${name}.next`, `no clip "${c.next}" (clips: ${clipNames.join(", ")}).`);
+      if (c.loop !== false) fail(`clips.${name}.next`, "only a clip that ends (loop false) can go on to another.");
+      if (c.next === name) fail(`clips.${name}.next`, "a clip cannot follow itself; let it loop instead.");
+    }
+    clips.push({ name, next: c.next ?? null });
+  }
+
+  const transitions = (spec.transitions ?? []).map((t, i): Transition => {
+    const path = `transitions.${i}`;
+    const clip = (v: string | undefined, field: string) => {
+      const n = v ?? "any";
+      if (n !== "any" && !clipNames.includes(n)) fail(`${path}.${field}`, `no clip "${n}" (clips: ${clipNames.join(", ")}, or "any").`);
+      return n;
+    };
+    const from = clip(t.from, "from");
+    const to = clip(t.to, "to");
+    if (from !== "any" && from === to) fail(path, "from and to are the same clip.");
+    const via = t.via ?? null;
+    if (via !== null) {
+      if (!clipNames.includes(via)) fail(`${path}.via`, `no clip "${via}" (clips: ${clipNames.join(", ")}).`);
+      if (loops(via)) fail(`${path}.via`, `"${via}" loops; a clip played in between needs loop false.`);
+    }
+    const start = t.start ?? "start";
+    return { from, to, at: t.at ?? "bar", start, fade: t.fade ?? (start === "same" ? "cross" : "out"), beats: t.beats ?? 1, via };
+  });
+  const seen = new Set<string>();
+  for (const t of transitions) {
+    const k = `${t.from}>${t.to}`;
+    if (seen.has(k)) fail("transitions", `two transitions from ${t.from} to ${t.to}; keep one.`);
+    seen.add(k);
+  }
+  return { stems, intensity, clips, transitions };
+}
+
+/** The transition used when switching from one clip to another (most specific first, as in Godot). */
+export function transitionFor(ad: Adaptive, from: string, to: string): Transition {
+  for (const [f, t] of [[from, to], [from, "any"], ["any", to], ["any", "any"]]) {
+    const hit = ad.transitions.find((x) => x.from === f && x.to === t);
+    if (hit) return hit;
+  }
+  return DEFAULT_TRANSITION;
+}
+
+export function resolveSong(spec: SongSpec, sounds?: SoundLibrary, clip: string = MAIN_CLIP): Song {
+  const clipSpec = clip === MAIN_CLIP ? null : spec.clips?.[clip];
+  if (clip !== MAIN_CLIP && !clipSpec) fail("clip", `no clip "${clip}" (clips: ${[MAIN_CLIP, ...Object.keys(spec.clips ?? {})].join(", ")}).`);
+  const sequence = clipSpec ? clipSpec.sequence : spec.sequence;
+  const seqPath = clipSpec ? `clips.${clip}.sequence` : "sequence";
+  const loopPath = clipSpec ? `clips.${clip}.loop` : "loop";
+  const loopRaw = clipSpec ? clipSpec.loop : spec.loop;
   const beats = spec.beats ?? 4;
   const steps = spec.steps ?? 4;
   const barSteps = beats * steps;
@@ -406,9 +566,9 @@ export function resolveSong(spec: SongSpec, sounds?: SoundLibrary): Song {
   const open = new Map<string, NoteEvent | null>(); // per channel: the note a "-" would extend
   const timeOf = (g: number) => g * stepTime + (g % 2 === 1 ? swing * stepTime : 0);
   let bar = 0;
-  spec.sequence.forEach((pname, si) => {
+  sequence.forEach((pname, si) => {
     const p = parsed.get(pname);
-    if (!p) fail(`sequence.${si}`, `no pattern "${pname}" (patterns: ${[...parsed.keys()].join(", ")}).`);
+    if (!p) fail(`${seqPath}.${si}`, `no pattern "${pname}" (patterns: ${[...parsed.keys()].join(", ")}).`);
     sections.push({ pattern: pname, startBar: bar, bars: p.bars, startTime: bar * barSteps * stepTime });
     for (const ch of names) if (!p.lines.has(ch)) open.set(ch, null);
     for (const [ch, barsOfTokens] of p.lines) {
@@ -456,9 +616,9 @@ export function resolveSong(spec: SongSpec, sounds?: SoundLibrary): Song {
   });
 
   const duration = bar * barSteps * stepTime;
-  if (duration > MAX_SONG_SECONDS) fail("sequence", `the song is ${Math.round(duration)} s long; the limit is ${MAX_SONG_SECONDS} s.`);
-  let loopIndex: number | null = spec.loop === false ? null : spec.loop === true || spec.loop === undefined ? 0 : spec.loop;
-  if (loopIndex !== null && loopIndex >= sections.length) fail("loop", `the sequence has ${sections.length} entries; loop must be 0…${sections.length - 1} or false.`);
+  if (duration > MAX_SONG_SECONDS) fail(seqPath, `the song is ${Math.round(duration)} s long; the limit is ${MAX_SONG_SECONDS} s.`);
+  let loopIndex: number | null = loopRaw === false ? null : loopRaw === true || loopRaw === undefined ? 0 : loopRaw;
+  if (loopIndex !== null && loopIndex >= sections.length) fail(loopPath, `the sequence has ${sections.length} entries; loop must be 0…${sections.length - 1} or false.`);
 
   let master: Sfx["master"];
   try {
@@ -488,6 +648,7 @@ export function resolveSong(spec: SongSpec, sounds?: SoundLibrary): Song {
     loopStart: loopSection ? loopSection.startTime : null,
     loopBar: loopSection ? loopSection.startBar : null,
     master,
+    clip,
   };
 }
 
@@ -552,6 +713,7 @@ export function songDocToJSON(doc: SongDoc): Record<string, unknown> {
   out.instruments = s.instruments;
   out.patterns = s.patterns;
   out.sequence = s.sequence;
+  for (const k of ["stems", "intensity", "clips", "transitions"] as const) if (s[k] !== undefined) out[k] = s[k];
   if (s.master && Object.keys(s.master).length) out.master = s.master;
   out.created = doc.created;
   out.updated = doc.updated;

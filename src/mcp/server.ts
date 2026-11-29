@@ -17,10 +17,10 @@ import { findingsText } from "../core/audit.ts";
 import { applyLayerOp, setPath, type LayerOp } from "../core/edit.ts";
 import { buildExport, buildSongExport, EXPORT_FORMATS, findGodotResDir, PLAYBACK_MODES, writeExport } from "../core/export.ts";
 import { KITS, MELODIC } from "../core/instruments.ts";
-import { newSongDoc, parseSongSpec, resolveSong, type SongDoc, type SongSpec, type SoundLibrary } from "../core/song.ts";
+import { MAIN_CLIP, newSongDoc, parseSongSpec, resolveSong, type SongDoc, type SongSpec, type SoundLibrary } from "../core/song.ts";
 import { SONG_PRESET_NAMES, SONG_PRESETS } from "../core/songpresets.ts";
-import { buildSongReport, songHeadline, songSummaryText } from "../core/songreport.ts";
-import { renderSong } from "../core/songsynth.ts";
+import { adaptiveText, buildSongReport, songHeadline, songSummaryText } from "../core/songreport.ts";
+import { renderClips } from "../core/songsynth.ts";
 import { renderPianoRoll } from "../core/songview.ts";
 import { GUIDE, GUIDE_TOPICS } from "../core/guide.ts";
 import { PRESET_NAMES, PRESETS } from "../core/presets.ts";
@@ -110,10 +110,9 @@ async function commit(name: string, doc: SfxDoc, preview: boolean | undefined, v
   return ok(text, preview ? [imageContent(previewImage(name, doc.spec))] : []);
 }
 
-function songImage(name: string, spec: SongSpec, sounds: SoundLibrary, fromBar?: number, toBar?: number): Buffer {
-  const song = resolveSong(spec, sounds);
-  const r = renderSong(song);
-  const title = `${name.toUpperCase()} · ${song.tempo} BPM · ${song.key?.name.toUpperCase() ?? "NO KEY"} · ${song.bars} BARS`;
+function songImage(name: string, spec: SongSpec, sounds: SoundLibrary, fromBar?: number, toBar?: number, clip = MAIN_CLIP): Buffer {
+  const [{ song, render: r }] = renderClips(spec, sounds, { only: clip });
+  const title = `${name.toUpperCase()}${clip === MAIN_CLIP ? "" : ` · CLIP ${clip.toUpperCase()}`} · ${song.tempo} BPM · ${song.key?.name.toUpperCase() ?? "NO KEY"} · ${song.bars} BARS`;
   return renderPianoRoll(song, { title, samples: r.samples, sampleRate: r.sampleRate, fromBar, toBar });
 }
 
@@ -121,7 +120,7 @@ async function commitSong(name: string, doc: SongDoc, preview: boolean | undefin
   const rep = buildSongReport(doc.spec, doc.sounds);
   await ws.saveSong(name, doc);
   await ws.setFocus(name);
-  const text = `${verb} ${songSummaryText(name, doc.spec, rep.song, rep.render, rep.findings)}`;
+  const text = `${verb} ${songSummaryText(name, doc.spec, rep.song, rep.render, rep.findings, adaptiveText(rep))}`;
   return ok(text, preview ? [imageContent(songImage(name, doc.spec, doc.sounds))] : []);
 }
 
@@ -166,7 +165,7 @@ const zLayerOp = z.discriminatedUnion("action", [
 const INSTRUCTIONS = `Tonequill is a local sound-effects studio for games. You design sounds as synth layers + effects in *.sfx.json files; the user listens in a live browser player (open_player, play) and exports WAVs or Godot resources.
 Before your first sound in a session, read guide (topic "workflow", then "format"); read "synthesis", "recipes", "levels", "variations" or "godot" when relevant, and "retro" (sfxr-style 8-bit), "percussion" (drums, metal, bells, FM) "everyday" (phone tones, sirens, bubbles, doors, motors, hum, gravel and snow steps) or "ambience" (seamless loops: fire, rain, wind) for ready-to-use specs.
 You cannot hear: every create/edit returns measurements (length, loudness, envelope, pitch path, band balance, warnings). Check them against your intent and use render_preview (waveform, level, spectrogram, per-layer lanes, variations) before calling a sound done; run audit at the end, then play it for the user and ask for feedback.
-Music: create_song / edit_song / get_song write songs (*.song.json): instruments, patterns as rows of steps, and a sequence; read guide topic "music" first. Every song change returns the chords by bar, part ranges and notes outside the key; render_preview shows the piano roll.
+Music: create_song / edit_song / get_song write songs (*.song.json): instruments, patterns as rows of steps, and a sequence; read guide topic "music" first, and "adaptive" for stems, intensity levels and clips that switch in game. Every song change returns the chords by bar, part ranges and notes outside the key; render_preview shows the piano roll.
 Sounds are files <workspace>/<name>.sfx.json, songs <name>.song.json (workspace: ${ws.root}). Exports go to <workspace>/exports unless outDir is given.`;
 
 const server = new McpServer({ name: "tonequill", version: VERSION }, { instructions: INSTRUCTIONS });
@@ -296,7 +295,7 @@ const zSongInput = z
     seed: z.number().int().optional(),
     instruments: z
       .record(z.string(), z.record(z.string(), z.unknown()))
-      .describe(`name → {preset} or {layers} or {drums}, plus transpose, fx, gain, pan (-1…1), poly. Presets: ${[...Object.keys(MELODIC), ...Object.keys(KITS)].join(", ")}.`),
+      .describe(`name → {preset}, {layers}, {drums} or {sound} (a workspace sound effect), plus transpose, fx, gain, pan (-1…1), poly. Presets: ${[...Object.keys(MELODIC), ...Object.keys(KITS)].join(", ")}.`),
     patterns: z
       .record(z.string(), z.record(z.string(), z.union([z.string(), z.array(z.string())])))
       .describe(
@@ -304,6 +303,10 @@ const zSongInput = z
       ),
     sequence: z.array(z.string()).describe("Pattern names in play order."),
     loop: z.union([z.boolean(), z.number().int()]).optional().describe("Sequence index the loop restarts at (default 0); false = no loop."),
+    stems: z.record(z.string(), z.array(z.string())).optional().describe("Adaptive music: stem → instruments (guide topic adaptive)."),
+    intensity: z.record(z.string(), z.array(z.string())).optional().describe("Intensity level → stems that play, calm to intense."),
+    clips: z.record(z.string(), z.record(z.string(), z.unknown())).optional().describe("Clip name → {sequence, loop, next}: sections to switch between."),
+    transitions: z.array(z.record(z.string(), z.unknown())).optional().describe("{from, to, at, start, fade, beats, via} rules for clip switches."),
     master: z.record(z.string(), z.unknown()).optional(),
   })
   .strict()
@@ -394,6 +397,7 @@ server.registerTool(
       to: z.number().min(0).optional(),
       fromBar: z.number().int().min(1).optional().describe("Songs: first bar to show (1-based)."),
       toBar: z.number().int().min(1).optional().describe("Songs: last bar to show."),
+      clip: z.string().optional().describe('Adaptive songs: the clip to show (default "main").'),
     },
     annotations: { readOnlyHint: true },
   },
@@ -404,7 +408,7 @@ server.registerTool(
         const sdoc = await ws.loadSong(name);
         await ws.setFocus(name);
         const rep = buildSongReport(sdoc.spec, sdoc.sounds);
-        return ok(songSummaryText(name, sdoc.spec, rep.song, rep.render, rep.findings), [imageContent(songImage(name, sdoc.spec, sdoc.sounds, a.fromBar, a.toBar))]);
+        return ok(songSummaryText(name, sdoc.spec, rep.song, rep.render, rep.findings, adaptiveText(rep)), [imageContent(songImage(name, sdoc.spec, sdoc.sounds, a.fromBar, a.toBar, a.clip))]);
       }
       const doc = await ws.load(name);
       await ws.setFocus(name);
@@ -460,6 +464,8 @@ server.registerTool(
     inputSchema: {
       name: zName,
       variation: z.union([z.number().int().min(1), z.enum(["random", "sequence"])]).optional(),
+      clip: z.string().optional().describe("Adaptive songs: play this clip (and switch between clips in the player)."),
+      intensity: z.string().optional().describe("Adaptive songs: start at this intensity level."),
     },
   },
   async (a) =>
@@ -467,7 +473,13 @@ server.registerTool(
       const name = validateName(a.name);
       ws.requireKind(name);
       const url = await ensurePlayer();
-      await ws.setFocus(name, { variation: a.variation ?? 1, nonce: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}` });
+      if ((a.clip || a.intensity) && ws.kindOf(name) !== "song") throw new Error("clip and intensity are for adaptive songs.");
+      await ws.setFocus(name, {
+        variation: a.variation ?? 1,
+        nonce: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        ...(a.clip ? { clip: a.clip } : {}),
+        ...(a.intensity ? { intensity: a.intensity } : {}),
+      });
       if (!url) return ok(`The player is disabled or could not start, so nothing played. Ask the user to listen to an export instead.`);
       return ok(
         `Sent "${name}" to the player at ${url} (it plays when the page is open and the user has clicked it once to allow sound; otherwise use open_player). Ask the user how it sounds.`,
@@ -480,10 +492,10 @@ server.registerTool(
   {
     title: "Export",
     description:
-      '"wav": one mono WAV per variation (name.wav or name_1.wav, name_2.wav …); loops carry loop points. "godot-randomizer": the WAVs plus name.tres, an AudioStreamRandomizer that picks a variation on every play (res:// paths when outDir is inside a Godot project). Songs: "wav" (loop points from the loop start; Godot loops it on import) or "midi" (one track per instrument, drums on channel 10).',
+      '"wav": one mono WAV per variation (name.wav or name_1.wav, name_2.wav …); loops carry loop points. "godot-randomizer": the WAVs plus name.tres, an AudioStreamRandomizer that picks a variation on every play (res:// paths when outDir is inside a Godot project). Songs: "wav" (loop points from the loop start; Godot loops it on import), "midi" (one track per instrument, drums on channel 10), or "godot-adaptive" for songs with stems or clips (a WAV per clip and stem, name.tres and tonequill_music.gd: guide topic "adaptive").',
     inputSchema: {
       name: zName,
-      format: z.enum([...EXPORT_FORMATS, "midi"]),
+      format: z.enum([...EXPORT_FORMATS, "midi", "godot-adaptive"]),
       outDir: z.string().optional().describe("Folder (absolute, or relative to the workspace). Default: <workspace>/exports."),
       sampleRate: z.union(SAMPLE_RATES.map((r) => z.literal(r)) as unknown as [z.ZodLiteral<44100>, z.ZodLiteral<48000>]).optional().describe("Default 44100."),
       bitDepth: z.union([z.literal(16), z.literal(24)]).optional().describe("Default 16."),
@@ -498,12 +510,18 @@ server.registerTool(
       const name = validateName(a.name);
       const outDir = a.outDir ? path.resolve(ws.root, a.outDir) : ws.exportsDir;
       if (ws.kindOf(name) === "song") {
-        if (a.format !== "wav" && a.format !== "midi") throw new Error('Songs export as "wav" or "midi".');
+        if (a.format === "godot-randomizer") throw new Error('Songs export as "wav", "midi" or "godot-adaptive".');
         const sdoc = await ws.loadSong(name);
-        const paths = await writeExport(buildSongExport(sdoc.spec, name, { format: a.format, sampleRate: a.sampleRate, bitDepth: a.bitDepth, sounds: sdoc.sounds }), outDir);
-        return ok(`Exported:\n${paths.map((p) => `- ${p}`).join("\n")}`);
+        const resDir = a.format === "godot-adaptive" ? await findGodotResDir(outDir) : null;
+        const files = buildSongExport(sdoc.spec, name, { format: a.format, sampleRate: a.sampleRate, bitDepth: a.bitDepth, sounds: sdoc.sounds, resDir });
+        const paths = await writeExport(files, outDir);
+        const godot =
+          a.format === "godot-adaptive"
+            ? `\n${resDir ? `Godot paths: ${resDir}…` : "Not inside a Godot project: the .tres uses relative paths; keep the files together."} Attach tonequill_music.gd to an AudioStreamPlayer with the .tres as its stream; call set_intensity(level) and switch_to(clip).`
+            : "";
+        return ok(`Exported ${paths.length} file(s):\n${paths.map((p) => `- ${p}`).join("\n")}${godot}`);
       }
-      if (a.format === "midi") throw new Error('"midi" is for songs.');
+      if (a.format === "midi" || a.format === "godot-adaptive") throw new Error(`"${a.format}" is for songs.`);
       const doc = await ws.load(name);
       const resDir = a.format.startsWith("godot-") ? await findGodotResDir(outDir) : null;
       const files = buildExport(doc.spec, name, {

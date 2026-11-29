@@ -67,6 +67,24 @@
 
           <div class="metrics" id="metrics"></div>
 
+          <div class="panel adaptive" id="adaptivePanel" hidden>
+            <div class="row">
+              <h2>Adaptive</h2>
+              <button id="adPlay" title="Play the clips and stems the way the game will (A)">▶ Play adaptive</button>
+              <span class="hint small" id="adStatus"></span>
+            </div>
+            <div class="row" id="adLevelsRow">
+              <span class="label">Intensity</span>
+              <div class="group" id="adLevels"></div>
+              <span class="hint small" id="adStems"></span>
+            </div>
+            <div class="row" id="adClipsRow">
+              <span class="label">Clips</span>
+              <div class="group" id="adClips"></div>
+              <span class="hint small">switches follow the song's transitions</span>
+            </div>
+          </div>
+
           <div class="cols">
             <div class="panel">
               <h2 id="layersTitle">Layers</h2>
@@ -90,6 +108,7 @@
               <button id="exportWav">WAV</button>
               <button id="exportGodot" title="WAV variations + AudioStreamRandomizer .tres">Godot randomizer</button>
               <button id="exportMidi" title="One track per instrument, drums on channel 10" hidden>MIDI</button>
+              <button id="exportAdaptive" title="A WAV per clip and stem, a .tres (AudioStreamSynchronized or Interactive) and tonequill_music.gd" hidden>Godot adaptive</button>
               <span class="hint small" id="exportResult"></span>
             </div>
           </div>

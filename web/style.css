@@ -507,3 +507,16 @@ textarea {
     display: none;
   }
 }
+
+.adaptive .row + .row {
+  margin-top: 8px;
+}
+.adaptive .label {
+  color: var(--muted);
+  font-size: 12px;
+  min-width: 64px;
+}
+.group button.next {
+  border-style: dashed;
+  border-color: var(--accent);
+}

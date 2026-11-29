@@ -79,6 +79,7 @@ function getBuffer(v) {
 }
 
 function stopAll() {
+  adHalt();
   clearTimeout(loopTimer);
   loopTimer = null;
   for (const s of active) {
@@ -197,6 +198,290 @@ function playMode(mode) {
   return play(state.variation);
 }
 
+// ---------- adaptive music: stems and clips, played the way the Godot export plays them ----------
+
+const AD_FADE = 1.5; // seconds an intensity change takes (as tonequill_music.gd)
+const ad = {
+  playing: false,
+  level: null, // intensity level name
+  cur: null, // the clip playing (or about to): { name, info, bus, voices, t0 }
+  pending: null, // { to, at, via } while a switch waits for its moment
+  queued: null, // a clip asked for while a switch was pending
+  shown: null, // clip whose piano roll the strip shows
+  live: new Set(), // every started clip, for stopping
+  timers: [],
+  gen: 0, // bumped on stop, so late async work is dropped
+};
+
+const adInfo = () => state.info?.adaptive ?? null;
+const adClip = (name) => adInfo()?.clips.find((c) => c.name === name) ?? null;
+const adBeat = () => 60 / state.info.tempo;
+const adBar = () => adBeat() * adInfo().beats;
+
+function adStemOn(stem) {
+  const a = adInfo();
+  if (!stem || !a?.levels.length || ad.level === null) return true;
+  return a.levels.find((l) => l.name === ad.level)?.stems.includes(stem) ?? true;
+}
+
+// The rule for a switch: most specific first, like Godot.
+function adTransition(from, to) {
+  const ts = adInfo().transitions;
+  for (const [f, t] of [[from, to], [from, "any"], ["any", to], ["any", "any"]]) {
+    const hit = ts.find((x) => x.from === f && x.to === t);
+    if (hit) return hit;
+  }
+  return { from: "any", to: "any", at: "bar", start: "start", fade: "out", beats: 1, via: null };
+}
+
+function adBuffer(clip, stem) {
+  const q = new URLSearchParams({ name: state.current, clip, stem, t: state.info.updated });
+  const key = `ad|${q}`;
+  let p = buffers.get(key);
+  if (!p) {
+    p = fetch(`/api/render.wav?${q}`)
+      .then((r) => {
+        if (!r.ok) throw new Error(`render failed (${r.status})`);
+        return r.arrayBuffer();
+      })
+      .then((data) => audio().decodeAudioData(data));
+    p.catch(() => buffers.delete(key));
+    buffers.set(key, p);
+    if (buffers.size > 64) buffers.delete(buffers.keys().next().value);
+  }
+  return p;
+}
+
+async function adLoad(name) {
+  const c = adClip(name);
+  if (!c) throw new Error(`no clip "${name}"`);
+  const stems = c.stems.length ? c.stems : [""];
+  return { c, stems, bufs: await Promise.all(stems.map((st) => adBuffer(name, st))) };
+}
+
+// Seconds into the clip at context time t, following its loop.
+function adPos(clip, t) {
+  let p = t - clip.t0;
+  const { duration, loopStart } = clip.info;
+  if (loopStart !== null && p > duration) p = loopStart + ((p - loopStart) % (duration - loopStart));
+  return p;
+}
+
+// Starts a loaded clip at context time when, offset seconds in, optionally fading in.
+function adStart(loaded, when, offset = 0, fadeIn = 0) {
+  const c = audio();
+  const bus = c.createGain();
+  bus.connect(out);
+  if (fadeIn > 0) {
+    bus.gain.setValueAtTime(0, when);
+    bus.gain.linearRampToValueAtTime(1, when + fadeIn);
+  }
+  const voices = loaded.bufs.map((buf, i) => {
+    const g = c.createGain();
+    g.gain.value = adStemOn(loaded.stems[i]) ? 1 : 0;
+    const src = c.createBufferSource();
+    src.buffer = buf;
+    if (loaded.c.loopStart !== null) {
+      src.loop = true;
+      src.loopStart = loaded.c.loopStart;
+      src.loopEnd = buf.duration;
+    }
+    src.connect(g).connect(bus);
+    src.start(when, offset);
+    return { stem: loaded.stems[i], src, gain: g };
+  });
+  const clip = { name: loaded.c.name, info: loaded.c, bus, voices, t0: when - offset };
+  ad.live.add(clip);
+  voices[0].src.onended = () => ad.live.delete(clip);
+  return clip;
+}
+
+function adEnd(clip, at, fade = 0) {
+  if (fade > 0) {
+    clip.bus.gain.cancelScheduledValues(at);
+    clip.bus.gain.setValueAtTime(1, at);
+    clip.bus.gain.linearRampToValueAtTime(0, at + fade);
+  }
+  for (const v of clip.voices) {
+    try {
+      v.src.stop(at + fade + 0.02);
+    } catch {}
+  }
+}
+
+function adLater(at, fn) {
+  const gen = ad.gen;
+  ad.timers.push(setTimeout(() => gen === ad.gen && fn(), Math.max(0, (at - audio().currentTime) * 1000)));
+}
+
+// From `at` on, the strip, playhead and buttons follow this clip; one-shots go on to their next clip.
+function adBecome(clip, at, advance = true) {
+  adLater(at, () => {
+    ad.shown = clip.name;
+    head = { start: clip.t0, duration: clip.info.duration, offset: 0, total: clip.info.duration, variation: state.variation, loop: clip.info.loopStart !== null, loopStart: clip.info.loopStart ?? 0 };
+    $("playhead").hidden = false;
+    requestAnimationFrame(tick);
+    refreshStrip();
+    renderAdaptive();
+  });
+  const end = clip.t0 + clip.info.bars * adBar();
+  if (clip.info.loopStart !== null || !advance) return; // a filler (via) never goes on by itself, as in Godot
+  if (clip.info.next) {
+    const next = adLoad(clip.info.next);
+    adLater(end - 0.4, async () => {
+      const loaded = await next;
+      if (ad.cur !== clip) return;
+      const tr = adTransition(clip.name, clip.info.next);
+      const fade = tr.fade === "none" ? 0 : tr.beats * adBeat();
+      const n = adStart(loaded, end, 0, tr.fade === "in" || tr.fade === "cross" ? fade : 0);
+      ad.cur = n;
+      adBecome(n, end);
+    });
+  } else {
+    adLater(end + 0.1, () => {
+      if (ad.cur === clip) {
+        ad.playing = false;
+        renderAdaptive();
+      }
+    });
+  }
+}
+
+async function adPlay(clip = "main", level) {
+  const a = adInfo();
+  if (!a) return;
+  stopAll();
+  const gen = ++ad.gen;
+  if (level && a.levels.some((l) => l.name === level)) ad.level = level;
+  else if (!a.levels.some((l) => l.name === ad.level)) ad.level = a.levels[0]?.name ?? null;
+  ad.playing = true;
+  renderAdaptive();
+  try {
+    const loaded = await adLoad(adClip(clip) ? clip : "main");
+    if (gen !== ad.gen) return;
+    const when = audio().currentTime + 0.05;
+    ad.cur = adStart(loaded, when);
+    adBecome(ad.cur, when);
+  } catch (e) {
+    ad.playing = false;
+    renderAdaptive();
+    toast(`Could not play: ${e.message}`);
+  }
+}
+
+async function adSwitch(to) {
+  if (!ad.playing || !ad.cur) return adPlay(to);
+  if (ad.pending) {
+    ad.queued = to;
+    renderAdaptive();
+    return;
+  }
+  const from = ad.cur;
+  if (to === from.name) return;
+  const tr = adTransition(from.name, to);
+  const gen = ad.gen;
+  const [target, via] = await Promise.all([adLoad(to), tr.via ? adLoad(tr.via) : null]);
+  if (gen !== ad.gen || ad.cur !== from || ad.pending) return;
+  const beat = adBeat();
+  const bar = adBar();
+  const now = audio().currentTime + 0.03;
+  const pos = adPos(from, now);
+  const toEnd = from.info.loopStart !== null ? from.info.duration - pos : Math.max(0, from.info.bars * bar - pos);
+  const wait = { now: 0, beat: beat - (pos % beat), bar: bar - (pos % bar), end: toEnd }[tr.at];
+  const at = now + wait;
+  const fade = tr.fade === "none" ? 0 : tr.beats * beat;
+  adEnd(from, at, tr.fade === "out" || tr.fade === "cross" ? fade : 0);
+  let start = at;
+  if (via) {
+    const f = adStart(via, at);
+    ad.cur = f;
+    adBecome(f, at, false);
+    start = at + via.c.bars * bar;
+  }
+  let offset = 0;
+  if (tr.start === "same" && !via) offset = adPos(from, at) < target.c.duration ? adPos(from, at) : 0;
+  const next = adStart(target, start, offset, tr.fade === "in" || tr.fade === "cross" ? fade : 0);
+  if (!via) ad.cur = next;
+  ad.pending = { to, at: start, via: tr.via };
+  renderAdaptive();
+  adLater(start, () => {
+    ad.cur = next;
+    ad.pending = null;
+    const q = ad.queued;
+    ad.queued = null;
+    if (q && q !== to) adSwitch(q);
+  });
+  adBecome(next, start);
+}
+
+function adSetLevel(name) {
+  ad.level = name;
+  if (!ad.playing) return adPlay(ad.cur?.name ?? "main", name);
+  const now = audio().currentTime;
+  for (const clip of ad.live) {
+    for (const v of clip.voices) {
+      const target = adStemOn(v.stem) ? 1 : 0;
+      v.gain.gain.cancelScheduledValues(now);
+      v.gain.gain.setValueAtTime(v.gain.gain.value, now);
+      v.gain.gain.linearRampToValueAtTime(target, now + AD_FADE);
+    }
+  }
+  renderAdaptive();
+}
+
+// Stops adaptive playback (stopAll calls it).
+function adHalt() {
+  ad.gen++;
+  for (const t of ad.timers) clearTimeout(t);
+  ad.timers = [];
+  const now = ctx ? ctx.currentTime : 0;
+  for (const clip of ad.live) adEnd(clip, now);
+  ad.live.clear();
+  const wasShown = ad.shown;
+  Object.assign(ad, { playing: false, cur: null, pending: null, queued: null, shown: null });
+  if (wasShown) refreshStrip();
+  if (state.info) renderAdaptive();
+}
+
+function renderAdaptive() {
+  const a = state.info && !state.info.error ? state.info.adaptive : null;
+  $("adaptivePanel").hidden = !a;
+  if (!a) return;
+  $("adPlay").textContent = ad.playing ? "■ Stop adaptive" : "▶ Play adaptive";
+  $("adPlay").classList.toggle("primary", !ad.playing);
+  $("adLevelsRow").hidden = !a.levels.length;
+  const levels = $("adLevels");
+  levels.textContent = "";
+  for (const l of a.levels) {
+    const b = document.createElement("button");
+    b.textContent = l.name;
+    b.className = l.name === (ad.level ?? a.levels[0]?.name) ? "active" : "";
+    b.title = `${l.stems.join(" + ") || "silence"} · ${fmt.db(l.loudness, "LUFS")}`;
+    b.onclick = () => adSetLevel(l.name);
+    levels.append(b);
+  }
+  const lv = a.levels.find((l) => l.name === (ad.level ?? a.levels[0]?.name));
+  $("adStems").textContent = a.stems.length ? `stems: ${a.stems.map((st) => (lv && !lv.stems.includes(st) ? `(${st})` : st)).join(" ")}` : "";
+  $("adClipsRow").hidden = a.clips.length < 2;
+  const clips = $("adClips");
+  clips.textContent = "";
+  for (const c of a.clips) {
+    const b = document.createElement("button");
+    b.textContent = c.name;
+    const now = ad.playing && ad.shown === c.name;
+    b.className = (now ? "playing " : "") + (ad.pending?.to === c.name || ad.queued === c.name ? "next" : "");
+    b.title = `${c.bars} bar${c.bars === 1 ? "" : "s"}, ${c.loopStart === null ? (c.next ? `then ${c.next}` : "plays once") : "loops"} · ${fmt.db(c.loudness, "LUFS")}`;
+    b.onclick = () => adSwitch(c.name);
+    clips.append(b);
+  }
+  const p = ad.pending;
+  $("adStatus").textContent = !ad.playing
+    ? `${a.clips.length > 1 ? `${a.clips.length} clips` : "1 clip"}${a.stems.length ? `, ${a.stems.length} stems` : ""}`
+    : p
+      ? `→ ${p.to}${p.via ? ` via ${p.via}` : ""} in ${Math.max(0, p.at - audio().currentTime).toFixed(1)} s${ad.queued ? `, then ${ad.queued}` : ""}`
+      : `playing ${ad.shown ?? ""}${ad.level ? ` at ${ad.level}` : ""}`;
+}
+
 // ---------- UI ----------
 
 function toast(text, action) {
@@ -297,6 +582,8 @@ function renderSound() {
   $("harmony").textContent = song ? info.harmony : "";
   $("exportGodot").hidden = song;
   $("exportMidi").hidden = !song;
+  $("exportAdaptive").hidden = !info.adaptive;
+  renderAdaptive();
 
   const vars = $("vars");
   vars.textContent = "";
@@ -374,6 +661,11 @@ function renderSound() {
 function refreshStrip() {
   if (!state.info || state.info.error) return;
   const w = Math.round(($("strip").clientWidth || 900) * Math.min(2, window.devicePixelRatio || 1));
+  if (ad.shown && state.info.adaptive) {
+    const q = new URLSearchParams({ name: state.current, clip: ad.shown, w: String(w), t: state.info.updated });
+    $("stripImg").src = `/api/strip.png?${q}`;
+    return;
+  }
   $("stripImg").src = `/api/strip.png?${query(state.variation, { w: String(w) })}`;
 }
 
@@ -445,8 +737,10 @@ function connect() {
     await loadList();
     // A song also re-renders when a sound effect it uses changes.
     if (name === state.current || state.info?.sounds?.includes(name)) {
+      const adaptiveClip = ad.playing ? ad.cur?.name ?? "main" : null;
       await loadSound(state.current, { keepState: true });
-      if ($("autoplay").checked) play(state.variation);
+      if (adaptiveClip && state.info?.adaptive) adPlay(adClip(adaptiveClip) ? adaptiveClip : "main");
+      else if ($("autoplay").checked) play(state.variation);
     }
   });
   es.addEventListener("focus", async (e) => {
@@ -461,6 +755,7 @@ function connect() {
       await select(focus.name);
       if (fresh) {
         if (!ctx || ctx.state !== "running") toast(`Claude sent "${focus.name}". Click anywhere to enable sound, then press Space.`);
+        else if ((focus.play.clip || focus.play.intensity) && state.info?.adaptive) adPlay(focus.play.clip || "main", focus.play.intensity);
         else playMode(focus.play.variation);
       }
     } else if (fresh) {
@@ -529,6 +824,8 @@ $("undo").onclick = undo;
 $("exportWav").onclick = () => exportAs("wav");
 $("exportGodot").onclick = () => exportAs("godot-randomizer");
 $("exportMidi").onclick = () => exportAs("midi");
+$("exportAdaptive").onclick = () => exportAs("godot-adaptive");
+$("adPlay").onclick = () => (ad.playing ? stopAll() : adPlay("main"));
 $("search").oninput = renderList;
 $("unlock").onclick = unlock;
 $("volume").oninput = () => {
@@ -565,6 +862,7 @@ document.addEventListener("keydown", (e) => {
     play(state.variation);
   } else if (e.key === "Escape") stopAll();
   else if (e.key.toLowerCase() === "r") playRandom();
+  else if (e.key.toLowerCase() === "a" && state.info?.adaptive) ad.playing ? stopAll() : adPlay("main");
   else if (e.key.toLowerCase() === "s") playSequence();
   else if (/^[1-9]$/.test(e.key) && state.info && Number(e.key) <= state.info.variations) {
     selectVariation(Number(e.key));

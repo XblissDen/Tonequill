@@ -60,7 +60,7 @@ export interface Focus {
   name: string;
   at: string;
   /** Set by the play tool: the player plays this once when it sees a new nonce. */
-  play?: { variation: number | "random" | "sequence"; nonce: string };
+  play?: { variation: number | "random" | "sequence"; nonce: string; clip?: string; intensity?: string };
 }
 
 function isCode(e: unknown, ...codes: string[]): boolean {

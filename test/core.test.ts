@@ -15,10 +15,10 @@ import { decodeWav, encodeWav } from "../src/core/wav.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { newSongDoc, noteSpans, parseSongSpec, resolveSong } from "../src/core/song.ts";
+import { adaptiveOf, newSongDoc, noteSpans, parseSongSpec, resolveSong, transitionFor } from "../src/core/song.ts";
 import { SONG_PRESETS } from "../src/core/songpresets.ts";
 import { buildSongReport, harmonyText, songHeadline } from "../src/core/songreport.ts";
-import { renderSong, renderSongSpec } from "../src/core/songsynth.ts";
+import { renderClips, renderSong, renderSongSpec } from "../src/core/songsynth.ts";
 import { inKey, noteName, parseKey } from "../src/core/theory.ts";
 import { Workspace } from "../src/core/store.ts";
 
@@ -369,6 +369,7 @@ test("demo songs: expected harmony, no audit errors or warnings", () => {
     village: "F (I) · Dm (vi) · Bb (IV) · C (V)",
     dungeon: "Am (i) · F (VI) · Dm (iv) · E (V)",
     victory: "C (I) · G7 → C (V7 → I)",
+    "adaptive-overworld": "C (I) · Am (vi) · F (IV) · G (V)",
   };
   for (const [name, spec] of Object.entries(SONG_PRESETS)) {
     const rep = buildSongReport(parseSongSpec(structuredClone(spec)));
@@ -468,6 +469,89 @@ test("songs play workspace sounds: live links, root from the sound, rename follo
   await ws.remove("synth/pluck");
   await assert.rejects(ws.loadSong("music/theme"), /no sound effect "synth\/pluck"/);
   await rm(dir, { recursive: true, force: true });
+});
+
+// ---------- adaptive music ----------
+
+test("adaptive: stems add up to the mix, clips play at main's gain, levels get louder", () => {
+  const spec = parseSongSpec(structuredClone(SONG_PRESETS["adaptive-overworld"]));
+  const clips = renderClips(spec, undefined, { stems: true });
+  assert.deepEqual(clips.map((c) => [c.name, c.next]), [["main", null], ["battle", null], ["fill", "battle"]]);
+  for (const c of clips) {
+    const r = c.render;
+    assert.equal(r.gainDb, clips[0].render.gainDb, `${c.name} uses main's gain`);
+    assert.deepEqual(r.stems.map((st) => st.name), ["base", "drums", "lead"]);
+    for (const ch of [0, 1]) {
+      const mix = ch ? r.stereo!.r : r.stereo!.l;
+      let err = 0;
+      for (let i = 0; i < mix.length; i++) err = Math.max(err, Math.abs(r.stems.reduce((sum, st) => sum + st.channels[ch][i], 0) - mix[i]));
+      assert.ok(err < 1e-3, `${c.name} channel ${ch}: stems differ from the mix by ${err}`);
+    }
+  }
+  const rep = buildSongReport(spec);
+  assert.deepEqual(rep.levels.map((l) => l.name), ["calm", "explore", "full"]);
+  assert.ok(rep.levels[0].loudness < rep.levels[2].loudness - 3, rep.levels.map((l) => l.loudness).join(" "));
+  close(rep.levels[2].loudness, rep.render.loudness, 0.05, "all stems = the mix");
+  assert.equal(rep.clips[1].song.loopStart, null, "the fill is a one-shot");
+});
+
+test("adaptive: validation and transition rules", () => {
+  const base = () => structuredClone(SONG_PRESETS["chip-adventure"]) as Record<string, unknown>;
+  const bad: [Record<string, unknown>, RegExp][] = [
+    [{ stems: { b: ["bass"] } }, /stems: every instrument needs a stem; missing: lead, arp, drums/],
+    [{ stems: { a: ["bass", "lead"], b: ["lead", "arp", "drums"] } }, /"lead" is already in stem "a"/],
+    [{ intensity: { x: [] } }, /add stems first/],
+    [{ stems: { all: ["bass", "lead", "arp", "drums"] }, intensity: { x: ["drums"] } }, /intensity\.x: no stem "drums"/],
+    [{ clips: { main: { sequence: ["A"] } } }, /"main" is the song's own sequence/],
+    [{ clips: { b: { sequence: ["Z"] } } }, /clips\.b\.sequence\.0: no pattern "Z"/],
+    [{ clips: { b: { sequence: ["A"], next: "main" } } }, /only a clip that ends/],
+    [{ clips: { b: { sequence: ["A"] } }, transitions: [{ to: "b", via: "b" }] }, /"b" loops; a clip played in between needs loop false/],
+    [{ transitions: [{ to: "nope" }] }, /transitions\.0\.to: no clip "nope"/],
+  ];
+  for (const [extra, re] of bad) assert.throws(() => parseSongSpec({ ...base(), ...extra }), re, JSON.stringify(extra));
+
+  const spec = parseSongSpec({
+    ...base(),
+    clips: { b: { sequence: ["A"] }, f: { sequence: ["A"], loop: false } },
+    transitions: [{ to: "b", via: "f" }, { from: "b", start: "same" }, { from: "b", to: "main", at: "beat", fade: "none" }],
+  });
+  const ad = adaptiveOf(spec);
+  assert.deepEqual(transitionFor(ad, "main", "b"), { from: "any", to: "b", at: "bar", start: "start", fade: "out", beats: 1, via: "f" });
+  assert.equal(transitionFor(ad, "b", "main").at, "beat", "from → to beats from → any");
+  assert.equal(transitionFor(ad, "b", "f").start, "same");
+  assert.equal(transitionFor(ad, "f", "main").fade, "out", "the default");
+  const rep = buildSongReport(spec);
+  assert.ok(rep.findings.some((f) => /clip "f" ends and has no next/.test(f.text)) === false, "a via clip is not a dead end");
+});
+
+test("adaptive: godot-adaptive writes stems, clips, transitions and the scripts", () => {
+  const spec = parseSongSpec(structuredClone(SONG_PRESETS["adaptive-overworld"]));
+  const files = buildSongExport(spec, "music/world", { format: "godot-adaptive", resDir: "res://audio/" });
+  const names = files.map((f) => f.path);
+  assert.deepEqual(names.filter((n) => n.endsWith(".wav")), [
+    "music/world_main_base.wav", "music/world_main_drums.wav", "music/world_main_lead.wav",
+    "music/world_battle_base.wav", "music/world_battle_drums.wav", "music/world_battle_lead.wav",
+    "music/world_fill_base.wav", "music/world_fill_drums.wav", "music/world_fill_lead.wav",
+  ]);
+  assert.ok(names.includes("music/tonequill_clip.gd") && names.includes("music/tonequill_music.gd"));
+  const tres = files.find((f) => f.path === "music/world.tres")!.data.toString();
+  assert.match(tres, /^\[gd_resource type="AudioStreamInteractive" format=3\]/);
+  assert.match(tres, /\[ext_resource type="Script" path="res:\/\/audio\/music\/tonequill_clip\.gd" id="clip_script"\]/);
+  assert.match(tres, /stream_1\/volume = -80\.0/, "stems outside the first level start silent");
+  assert.match(tres, /bpm = 140\.0\nbeat_count = 32\nbar_beats = 4\nlooping = true/);
+  assert.match(tres, /clip_2\/name = &"fill"\nclip_2\/stream = SubResource\("clip_2"\)\nclip_2\/auto_advance = 1\nclip_2\/next_clip = 1/);
+  assert.match(tres, /Vector2i\(-1, 1\): \{\n"fade_beats": 1\.0,\n"fade_mode": 2,\n"filler_clip": 2,\n"from_time": 2,\n"to_time": 1,\n"use_filler_clip": true\n\}/);
+  assert.match(tres, /metadata\/tonequill_levels = PackedStringArray\("calm", "explore", "full"\)/);
+  const wav = decodeWav(files[0].data);
+  assert.equal(wav.channels, 2);
+  assert.equal(wav.loop?.start, 0);
+
+  // Stems without clips: one AudioStreamSynchronized, relative paths outside a Godot project.
+  const stemsOnly = parseSongSpec({ ...structuredClone(SONG_PRESETS["chip-adventure"]), stems: { band: ["lead", "arp", "bass"], drums: ["drums"] } });
+  const plain = buildSongExport(stemsOnly, "theme", { format: "godot-adaptive" });
+  assert.deepEqual(plain.map((f) => f.path), ["theme_band.wav", "theme_drums.wav", "theme.tres", "tonequill_music.gd"]);
+  assert.match(plain[2].data.toString(), /^\[gd_resource type="AudioStreamSynchronized" format=3\]\n\n\[ext_resource type="AudioStream" path="theme_band\.wav" id="1_wav"\]/);
+  assert.throws(() => buildSongExport(parseSongSpec(structuredClone(SONG_PRESETS["chip-adventure"])), "t", { format: "godot-adaptive" }), /needs stems or clips/);
 });
 
 // ---------- stereo ----------

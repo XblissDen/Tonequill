@@ -1,9 +1,9 @@
 /** What Claude reads about a song: harmony by bar, ranges, key check, level, and problems. */
-import { db } from "./analysis.ts";
+import { db, LOOP_LOUDNESS_WINDOW, loudnessMax } from "./analysis.ts";
 import type { Finding } from "./audit.ts";
 import { detectChord, inKey, noteName, romanNumeral, type Chord } from "./theory.ts";
-import { noteSpans, resolveSong, type NoteEvent, type Song, type SongSpec, type SoundLibrary } from "./song.ts";
-import { renderSong, type SongRendered } from "./songsynth.ts";
+import { adaptiveOf, DEFAULT_TRANSITION, MAIN_CLIP, noteSpans, type Adaptive, type NoteEvent, type Song, type SongSpec, type SoundLibrary, type Transition } from "./song.ts";
+import { renderClips, type ClipRender, type SongRendered } from "./songsynth.ts";
 
 /** Semitones an event's written notes are shifted by when they sound (instrument transpose + master pitch). */
 function shiftOf(song: Song, e: NoteEvent): number {
@@ -158,11 +158,20 @@ export function channelsText(song: Song): string {
   return `Parts: ${parts.join(" · ")}`;
 }
 
-export function songAudit(spec: SongSpec, song: Song, r: SongRendered): Finding[] {
+/** Checks of one rendered clip; other clips than main prefix their findings with the clip name. */
+function clipAudit(song: Song, r: SongRendered): Finding[] {
   const out: Finding[] = [];
+  const main = song.clip === MAIN_CLIP;
   if (!song.events.length) out.push({ level: "error", text: "the song has no notes." });
-  if (r.peakDb > -0.05) out.push({ level: "error", text: `peak ${db(r.peakDb, "dBFS")}: clipping. Lower master.gain or use level mode "loudness".` });
-  if (r.shortfallDb > 0.5) {
+  if (r.peakDb > -0.05) {
+    out.push({
+      level: "error",
+      text: main
+        ? `peak ${db(r.peakDb, "dBFS")}: clipping. Lower master.gain or use level mode "loudness".`
+        : `peak ${db(r.peakDb, "dBFS")} at main's gain: clipping. Lower its loudest parts, or set master.level.limit true.`,
+    });
+  }
+  if (main && r.shortfallDb > 0.5) {
     out.push({ level: "warn", text: `${r.shortfallDb.toFixed(1)} dB below the loudness target: peaks hit the ceiling first. Tame spiky drums (lower their gain) or set master.level.limit true.` });
   }
   if (song.key) {
@@ -214,15 +223,70 @@ export function songAudit(spec: SongSpec, song: Song, r: SongRendered): Finding[
     if (jump > 10) out.push({ level: "info", text: `the level changes ${jump.toFixed(0)} dB at the loop point; fine for a drop or a pickup, otherwise match the energy of the last and first bar.` });
     if (r.duration - r.loopStart < 10) out.push({ level: "info", text: "the loop is under 10 s; in a game it will repeat quickly. 30–90 s loops are typical for background music." });
   }
-  const used = new Set(song.events.map((e) => e.channel));
+  return main ? out : out.map((f) => ({ ...f, text: `clip "${song.clip}": ${f.text}` }));
+}
+
+
+
+export function songAudit(spec: SongSpec, song: Song, r: SongRendered, extra: readonly ClipRender[] = []): Finding[] {
+  const out = clipAudit(song, r);
+  for (const c of extra) out.push(...clipAudit(c.song, c.render));
+  const songs = [song, ...extra.map((c) => c.song)];
+  const used = new Set(songs.flatMap((s) => s.events.map((e) => e.channel)));
   for (const n of Object.keys(song.instruments)) if (!used.has(n)) out.push({ level: "info", text: `instrument "${n}" never plays.` });
-  const inSeq = new Set(spec.sequence);
-  for (const p of Object.keys(spec.patterns)) if (!inSeq.has(p)) out.push({ level: "info", text: `pattern "${p}" is not in the sequence.` });
+  const inSeq = new Set([...spec.sequence, ...Object.values(spec.clips ?? {}).flatMap((c) => c.sequence)]);
+  const where = spec.clips ? "any clip" : "the sequence";
+  for (const p of Object.keys(spec.patterns)) if (!inSeq.has(p)) out.push({ level: "info", text: `pattern "${p}" is not in ${where}.` });
+
+  const ad = adaptiveOf(spec);
+  const bars = new Map(songs.map((s) => [s.clip, s] as const));
+  for (const t of ad.transitions) {
+    if (t.start !== "same" || t.from === "any" || t.to === "any") continue;
+    const a = bars.get(t.from)!;
+    const b = bars.get(t.to)!;
+    if (a.bars !== b.bars) {
+      out.push({ level: "warn", text: `${t.from} → ${t.to} keeps the position, but the clips are ${a.bars} and ${b.bars} bars long: they drift apart. Use start "start", or match the lengths.` });
+    }
+  }
+  for (const c of extra) {
+    if (c.song.loopStart === null && !c.next && !ad.transitions.some((t) => t.via === c.name)) {
+      out.push({ level: "info", text: `clip "${c.name}" ends and has no next: the music stops after it unless the game switches.` });
+    }
+  }
+  for (const l of ad.intensity) if (!l.stems.length) out.push({ level: "info", text: `intensity "${l.name}" is silent (fine for fading out).` });
   const order = { error: 0, warn: 1, info: 2 } as const;
   return out.sort((a, b) => order[a.level] - order[b.level]);
 }
 
-export function songSummaryText(name: string, spec: SongSpec, song: Song, r: SongRendered, findings: Finding[]): string {
+function transitionText(t: Transition): string {
+  const when = { now: "at once", beat: "at the next beat", bar: "at the next bar", end: "when it ends" }[t.at];
+  const fade = t.fade === "none" ? "no fade" : `${{ in: "fade in", out: "fade out", cross: "crossfade" }[t.fade]} ${t.beats} beat${t.beats === 1 ? "" : "s"}`;
+  return `${t.from} → ${t.to}: ${when}, ${t.start === "same" ? "same position" : "from the start"}, ${fade}${t.via ? `, via ${t.via}` : ""}`;
+}
+
+/** Stems, intensity levels (with their loudness), clips and transitions; empty for a plain song. */
+export function adaptiveText(rep: SongReport): string {
+  const { adaptive: ad } = rep;
+  const lines: string[] = [];
+  if (ad.stems) lines.push(`Stems: ${Object.entries(ad.stems).map(([n, i]) => `${n} (${i.join(", ")})`).join(" · ")}`);
+  if (rep.levels.length) {
+    lines.push(`Intensity: ${rep.levels.map((l) => `${l.name} ${db(l.loudness, "LUFS")} (${l.stems.length ? l.stems.join("+") : "silent"})`).join(" → ")}`);
+  }
+  for (const c of rep.clips) {
+    const r = c.render;
+    const loop = c.song.loopBar === null ? (c.next ? `then ${c.next}` : "no loop") : c.song.loopBar === 0 ? "loops" : `loops from bar ${c.song.loopBar + 1}`;
+    lines.push(`Clip "${c.name}": ${c.song.bars} bar${c.song.bars === 1 ? "" : "s"} (${clock(c.song.duration)}) · ${loop} · ${db(r.loudness, "LUFS")} at main's gain · peak ${db(r.peakDb, "dBFS")}`);
+    lines.push(...harmonyText(c.song).split("\n").slice(1));
+  }
+  if (ad.clips.length > 1) {
+    const ts = ad.transitions.length ? ad.transitions : [DEFAULT_TRANSITION];
+    const hasAny = ts.some((t) => t.from === "any" && t.to === "any");
+    lines.push(`Transitions: ${ts.map(transitionText).join(" · ")}${hasAny ? "" : ` · otherwise ${transitionText(DEFAULT_TRANSITION).replace(/^any → any: /, "")}`}`);
+  }
+  return lines.join("\n");
+}
+
+export function songSummaryText(name: string, spec: SongSpec, song: Song, r: SongRendered, findings: Finding[], adaptive = ""): string {
   const level = song.master.level;
   const lines = [
     songHeadline(name, spec, song),
@@ -230,6 +294,7 @@ export function songSummaryText(name: string, spec: SongSpec, song: Song, r: Son
     harmonyText(song),
     channelsText(song),
   ];
+  if (adaptive) lines.push(adaptive);
   const serious = findings.filter((f) => f.level !== "info");
   const infos = findings.length - serious.length;
   if (serious.length) lines.push(...serious.map((f) => `${f.level === "error" ? "✗" : "!"} ${f.text}`));
@@ -241,10 +306,28 @@ export interface SongReport {
   song: Song;
   render: SongRendered;
   findings: Finding[];
+  adaptive: Adaptive;
+  /** The clips besides main, rendered at main's gain. */
+  clips: ClipRender[];
+  /** Intensity levels with the loudness of their stems together (main clip). */
+  levels: { name: string; stems: string[]; loudness: number }[];
 }
 
 export function buildSongReport(spec: SongSpec, sounds?: SoundLibrary): SongReport {
-  const song = resolveSong(spec, sounds);
-  const render = renderSong(song);
-  return { song, render, findings: songAudit(spec, song, render) };
+  const adaptive = adaptiveOf(spec);
+  const [main, ...clips] = renderClips(spec, sounds, { stems: adaptive.intensity.length ? "main" : false });
+  const r = main.render;
+  const levels = adaptive.intensity.map((l) => {
+    const parts = r.stems.filter((s) => l.stems.includes(s.name));
+    const bus = (r.stereo ? [0, 1] : [0]).map((c) => {
+      const x = new Float32Array(r.samples.length);
+      for (const p of parts) {
+        const src = p.channels[c];
+        for (let i = 0; i < x.length; i++) x[i] += src[i];
+      }
+      return x;
+    });
+    return { name: l.name, stems: l.stems, loudness: loudnessMax(bus, r.sampleRate, LOOP_LOUDNESS_WINDOW) };
+  });
+  return { song: main.song, render: r, findings: songAudit(spec, main.song, r, clips), adaptive, clips, levels };
 }

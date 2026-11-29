@@ -1,10 +1,10 @@
 /** Renders a song: every note through the sfx synth, channels with their fx, then the master and level. */
 import { LOOP_LOUDNESS_WINDOW, loudnessMax } from "./analysis.ts";
-import { applyFx, dcBlock, limit, peak, scale, trimTail } from "./dsp.ts";
+import { applyFx, dcBlock, limiterGain, peak, scale, trimTail } from "./dsp.ts";
 import { applyFxStereo, mid, panGains, stereoWidth, trimStereo, type Stereo } from "./stereo.ts";
 import { dbToGain, gainToDb } from "./notes.ts";
 import { resolveSfx } from "./sfx.ts";
-import { resolveSong, type Instrument, type NoteEvent, type Song, type SongSpec } from "./song.ts";
+import { adaptiveOf, MAIN_CLIP, resolveSong, type Instrument, type NoteEvent, type Song, type SongSpec, type SoundLibrary } from "./song.ts";
 import { DEFAULT_RATE, render } from "./synth.ts";
 
 /** Seconds of ringing kept past the last bar (wrapped into the loop for looping songs). */
@@ -33,12 +33,25 @@ export interface SongRendered {
   shortfallDb: number;
   limiterDb: number;
   channels: ChannelInfo[];
+  /** Stem mixes (when asked for): same master fx, gain and limiter curve as the mix, so they add up to it. */
+  stems: SongStem[];
+}
+
+export interface SongStem {
+  name: string;
+  /** One buffer (mono) or two (left, right), as long as the mix. */
+  channels: Float32Array[];
+  peakDb: number;
 }
 
 export interface SongRenderOptions {
   sampleRate?: number;
   /** Instrument names left out of the output (the level still comes from the full mix). */
   mute?: readonly string[];
+  /** Use this gain instead of levelling the mix (clips share the main clip's gain, so a calm clip stays calm). */
+  fixedGainDb?: number;
+  /** Stem → instruments: also render each stem. */
+  stems?: Record<string, readonly string[]> | null;
 }
 
 class NoteCache {
@@ -165,7 +178,9 @@ export function renderSong(song: Song, opts: SongRenderOptions = {}): SongRender
   const end = Math.round(song.duration * sr);
   const loopAt = song.loopStart === null ? null : Math.round(song.loopStart * sr);
 
-  const mixdown = (include: (name: string) => boolean): Bus => {
+  // Sum some channels, then the master fx; loops fold their tail into the loop start, one-shots are
+  // trimmed (or cut to a given length, so stems line up with the mix).
+  const mixdown = (include: (name: string) => boolean, length?: number): Bus => {
     const total = Math.round((song.duration + TAIL) * sr);
     const y: Bus = Array.from({ length: song.stereo ? 2 : 1 }, () => new Float32Array(total));
     for (const [name, bus] of channels) {
@@ -178,6 +193,7 @@ export function renderSong(song: Song, opts: SongRenderOptions = {}): SongRender
     busFx(y, sr, song.master.fx);
     for (const x of y) dcBlock(x, sr);
     if (loopAt !== null) return y.map((x) => wrapLoop(x, end, loopAt));
+    if (length !== undefined) return y.map((x) => fit(x, length));
     if (y.length === 2) {
       const t = trimStereo({ l: y[0], r: y[1] }, sr, song.duration);
       return [t.l, t.r];
@@ -186,7 +202,10 @@ export function renderSong(song: Song, opts: SongRenderOptions = {}): SongRender
   };
 
   const full = mixdown(() => true);
-  const out = mute.size ? mixdown((n) => !mute.has(n)).map((x) => x.slice(0, full[0].length)) : full;
+  const len = full[0].length;
+  const out = mute.size ? mixdown((n) => !mute.has(n), len) : full;
+  const stemDefs = Object.entries(opts.stems ?? {});
+  const stems = stemDefs.map(([name, insts]) => ({ name, bus: mixdown((n) => insts.includes(n), len) }));
 
   // Level stage (as for sfx loops: loudness over 3 s windows; stereo channels add their power).
   const { level } = song.master;
@@ -196,7 +215,10 @@ export function renderSong(song: Song, opts: SongRenderOptions = {}): SongRender
   let gainDb = song.master.gain;
   let shortfallDb = 0;
   let useLimiter = false;
-  if (p > 0) {
+  if (opts.fixedGainDb !== undefined) {
+    gainDb = opts.fixedGainDb;
+    useLimiter = level.limit && p > 0 && gainDb > level.ceiling - peakDb;
+  } else if (p > 0) {
     const toCeiling = level.ceiling - peakDb;
     if (level.mode === "loudness") {
       const toTarget = level.target + song.master.gain - lufs;
@@ -212,9 +234,16 @@ export function renderSong(song: Song, opts: SongRenderOptions = {}): SongRender
     } else if (level.mode === "peak") gainDb = toCeiling + Math.min(0, song.master.gain);
   }
   const g = dbToGain(gainDb);
-  for (const bus of out === full ? [full] : [full, out]) {
-    for (const x of bus) scale(x, g);
-    if (useLimiter) limit(bus[0], sr, dbToGain(level.ceiling), bus[1]);
+  for (const x of full) scale(x, g);
+  // The limiter's curve comes from the full mix; muted previews and stems get the same curve.
+  const env = useLimiter ? limiterGain(full[0], sr, dbToGain(level.ceiling), full[1]) : null;
+  const ceiling = dbToGain(level.ceiling);
+  for (const bus of [...new Set([full, out, ...stems.map((st) => st.bus)])]) {
+    for (const x of bus) {
+      if (bus !== full) scale(x, g);
+      if (env) for (let i = 0; i < x.length; i++) x[i] *= env[i];
+      if (env && bus === full) for (let i = 0; i < x.length; i++) if (Math.abs(x[i]) > ceiling) x[i] = Math.sign(x[i]) * ceiling;
+    }
   }
 
   const stereo = out.length === 2 ? { l: out[0], r: out[1] } : null;
@@ -231,7 +260,48 @@ export function renderSong(song: Song, opts: SongRenderOptions = {}): SongRender
     shortfallDb,
     limiterDb: useLimiter ? Math.max(0, gainDb - (level.ceiling - peakDb)) : 0,
     channels: [...channels].map(([name, bus]) => ({ name, peakDb: gainToDb(busPeak(bus) * g), muted: mute.has(name) })),
+    stems: stems.map((st) => ({ name: st.name, channels: st.bus, peakDb: gainToDb(busPeak(st.bus)) })),
   };
+}
+
+/** Cuts or zero-pads x to length samples. */
+function fit(x: Float32Array, length: number): Float32Array {
+  if (x.length === length) return x;
+  const out = new Float32Array(length);
+  out.set(x.subarray(0, length));
+  return out;
+}
+
+export interface ClipRender {
+  name: string;
+  /** The clip that follows a one-shot clip. */
+  next: string | null;
+  song: Song;
+  render: SongRendered;
+}
+
+/**
+ * Every clip of a song: main is levelled as usual, the others play at main's gain, so a calm clip stays
+ * calmer than a battle clip. stems: true renders the stems of every clip, "main" only of main.
+ */
+export function renderClips(
+  spec: SongSpec,
+  sounds?: SoundLibrary,
+  opts: { sampleRate?: number; stems?: boolean | "main"; only?: string } = {},
+): ClipRender[] {
+  const ad = adaptiveOf(spec);
+  const wanted = (name: string) => !opts.only || opts.only === name;
+  const stemsFor = (name: string) => (opts.stems === true || (opts.stems === "main" && name === MAIN_CLIP)) && wanted(name) ? ad.stems : null;
+  const mainSong = resolveSong(spec, sounds);
+  const main = renderSong(mainSong, { sampleRate: opts.sampleRate, stems: stemsFor(MAIN_CLIP) });
+  const out: ClipRender[] = wanted(MAIN_CLIP) ? [{ name: MAIN_CLIP, next: null, song: mainSong, render: main }] : [];
+  for (const c of ad.clips.slice(1)) {
+    if (!wanted(c.name)) continue;
+    const song = resolveSong(spec, sounds, c.name);
+    out.push({ name: c.name, next: c.next, song, render: renderSong(song, { sampleRate: opts.sampleRate, stems: stemsFor(c.name), fixedGainDb: main.gainDb }) });
+  }
+  if (opts.only && !out.length) throw new Error(`no clip "${opts.only}" (clips: ${ad.clips.map((c) => c.name).join(", ")}).`);
+  return out;
 }
 
 export function renderSongSpec(spec: SongSpec, opts: SongRenderOptions = {}): SongRendered {
