@@ -21,6 +21,8 @@ import { buildSongReport, harmonyText, songHeadline } from "../src/core/songrepo
 import { renderClips, renderSong, renderSongSpec } from "../src/core/songsynth.ts";
 import { inKey, noteName, parseKey } from "../src/core/theory.ts";
 import { Workspace } from "../src/core/store.ts";
+import { sampleRefs, setSampleSource, type SampleData } from "../src/core/samples.ts";
+import { writeFile, mkdir } from "node:fs/promises";
 
 const close = (a: number, b: number, tol: number, msg?: string) => assert.ok(Math.abs(a - b) <= tol, msg ?? `${a} is not within ${tol} of ${b}`);
 
@@ -469,6 +471,116 @@ test("songs play workspace sounds: live links, root from the sound, rename follo
   await ws.remove("synth/pluck");
   await assert.rejects(ws.loadSong("music/theme"), /no sound effect "synth\/pluck"/);
   await rm(dir, { recursive: true, force: true });
+});
+
+// ---------- recorded samples ----------
+
+/** A test recording: sine at freq for seconds, fading out linearly (so reversing it is audible). */
+function toneSample(name: string, freq: number, seconds: number, sampleRate = 48000): SampleData {
+  const data = new Float32Array(Math.round(seconds * sampleRate));
+  for (let i = 0; i < data.length; i++) data[i] = 0.5 * Math.sin((2 * Math.PI * freq * i) / sampleRate) * (1 - i / data.length);
+  return { name, sampleRate, data, channels: 1, loop: null };
+}
+
+/** Frequency from zero crossings between two times. */
+function crossingsHz(x: Float32Array, sr: number, from: number, to: number): number {
+  let n = 0;
+  for (let i = Math.round(from * sr) + 1; i < Math.round(to * sr); i++) if (x[i - 1] < 0 !== x[i] < 0) n++;
+  return n / 2 / (to - from);
+}
+
+const rmsAt = (x: Float32Array, sr: number, from: number, to: number) => {
+  let e = 0;
+  const a = Math.round(from * sr);
+  const b = Math.round(to * sr);
+  for (let i = a; i < b; i++) e += x[i] * x[i];
+  return Math.sqrt(e / Math.max(1, b - a));
+};
+
+test("sample layers: pitch, length, slices, reverse, loop and a take per variation", () => {
+  const lib = new Map([["tones/a4", toneSample("tones/a4", 440, 0.5)], ["tones/e5", toneSample("tones/e5", 659.26, 0.5)]]);
+  setSampleSource((n) => lib.get(n) ?? null);
+  try {
+    const one = (layer: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+      renderSpec({ category: "ui", layers: [layer], master: { level: { mode: "off" } }, ...extra } as SfxSpec);
+
+    const plain = one({ sample: "tones/a4" });
+    close(crossingsHz(plain.samples, plain.sampleRate, 0.05, 0.3), 440, 3, "plays at its own pitch (48 kHz file, 44.1 kHz render)");
+    close(plain.samples.length / plain.sampleRate, 0.5, 0.06, "the whole recording");
+
+    const up = one({ sample: "samples/tones/a4.wav", pitch: 12 });
+    close(crossingsHz(up.samples, up.sampleRate, 0.02, 0.15), 880, 6, "an octave up");
+    close(up.samples.length / up.sampleRate, 0.25, 0.06, "twice as fast, half as long");
+
+    const slice = one({ sample: { file: "tones/a4", from: 0.1, to: 0.2 } });
+    close(slice.samples.length / slice.sampleRate, 0.1, 0.05);
+
+    const fwd = one({ sample: "tones/a4" });
+    const rev = one({ sample: { file: "tones/a4", reverse: true } });
+    assert.ok(rmsAt(fwd.samples, 44100, 0.02, 0.1) > rmsAt(fwd.samples, 44100, 0.35, 0.45), "the recording fades out");
+    assert.ok(rmsAt(rev.samples, 44100, 0.02, 0.1) < rmsAt(rev.samples, 44100, 0.35, 0.45), "reversed, it fades in");
+
+    const held = one({ sample: { file: "tones/a4", from: 0.05, to: 0.1, loop: true }, length: 1.5 });
+    assert.ok(rmsAt(held.samples, 44100, 1.2, 1.4) > 0.1, "a loop holds as long as the gate");
+    assert.throws(() => one({ sample: { file: "tones/a4", loop: true } }), /length: required for a looping sample/);
+
+    const takes = parseSpec({ category: "ui", variations: 4, seed: 3, layers: [{ sample: { pick: ["tones/a4", "tones/e5"] } }] });
+    const hz = [1, 2, 3, 4].map((v) => Math.round(crossingsHz(renderSpec(takes, v).samples, 44100, 0.05, 0.3)));
+    assert.ok(hz.some((f) => Math.abs(f - 440) < 5) && hz.some((f) => Math.abs(f - 659) < 6), `a take per variation: ${hz}`);
+    assert.deepEqual(sampleRefs(takes), ["tones/a4", "tones/e5"]);
+
+    assert.throws(() => parseSpec({ layers: [{ sample: "nope" }] }), /layers\.0\.sample: no sample "nope"/);
+    assert.throws(() => parseSpec({ layers: [{ sample: "tones/a4", freq: 220 }] }), /freq: does not apply to a sample layer/);
+    assert.throws(() => parseSpec({ layers: [{ sample: "tones/a4", wave: "sine" }] }), /give wave or sample, not both/);
+    assert.throws(() => parseSpec({ layers: [{ length: 0.2 }] }), /wave: required/);
+
+    // A sampled instrument in a song: root says what note the recording is.
+    const song = renderSongSpec({
+      tempo: 120,
+      instruments: { keys: { layers: [{ sample: { file: "tones/a4", from: 0, to: 0.4, loop: true } }], root: "A4" } },
+      patterns: { A: { keys: ["A5 - - - - - - - . . . . . . . ."] } },
+      sequence: ["A"],
+      stereo: false,
+      loop: false,
+    } as never);
+    close(crossingsHz(song.samples, song.sampleRate, 0.1, 0.8), 880, 8, "A5 from an A4 recording");
+  } finally {
+    setSampleSource(() => null);
+  }
+});
+
+test("workspace samples: import a pack, list, reload on change", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "tonequill-test-"));
+  const pack = path.join(dir, "..", `pack-${path.basename(dir)}`);
+  await mkdir(path.join(pack, "Wood Floor"), { recursive: true });
+  const wav = (f: number) => encodeWav(toneSample("x", f, 0.2, 44100).data, 44100, 16);
+  await writeFile(path.join(pack, "Wood Floor", "Step 01.wav"), wav(300));
+  await writeFile(path.join(pack, "Wood Floor", "Step 02.WAV"), wav(320));
+  await writeFile(path.join(pack, "readme.txt"), "not audio");
+  const ws = new Workspace(dir);
+  setSampleSource(ws.sampleSource());
+  try {
+    assert.deepEqual(await ws.importSamples(pack, "steps"), ["steps/wood-floor/step-01", "steps/wood-floor/step-02"]);
+    await assert.rejects(ws.importSamples(pack, "steps"), /already exists/);
+    assert.deepEqual((await ws.listSamples()).map((x) => [x.name, x.channels, Math.round(x.duration * 10) / 10]), [
+      ["steps/wood-floor/step-01", 1, 0.2],
+      ["steps/wood-floor/step-02", 1, 0.2],
+    ]);
+    const spec = parseSpec({ category: "footstep", layers: [{ sample: "steps/wood-floor/step-01" }] });
+    const before = renderSpec(spec).samples;
+    const stamp = ws.sampleStamp(sampleRefs(spec));
+    await new Promise((r) => setTimeout(r, 20));
+    await writeFile(ws.sampleFile("steps/wood-floor/step-01"), encodeWav(toneSample("x", 600, 0.3, 44100).data, 44100, 16));
+    assert.notEqual(ws.sampleStamp(sampleRefs(spec)), stamp, "the stamp follows the file");
+    const after = renderSpec(spec).samples;
+    assert.ok(after.length > before.length, "the new recording is used");
+    await assert.rejects(ws.save("samples/oops", newDoc(structuredClone(PRESETS.coin))), /holds recorded samples/);
+    assert.deepEqual((await ws.list()).map((x) => x.name), [], "samples are not listed as sounds");
+  } finally {
+    setSampleSource(() => null);
+    await rm(dir, { recursive: true, force: true });
+    await rm(pack, { recursive: true, force: true });
+  }
 });
 
 // ---------- adaptive music ----------

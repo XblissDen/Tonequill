@@ -13,7 +13,8 @@ import { MAIN_CLIP, newSongDoc, resolveSong, type SongDoc } from "../core/song.t
 import { buildSongReport, harmonyText } from "../core/songreport.ts";
 import { renderClips, renderSong } from "../core/songsynth.ts";
 import { renderPianoRoll } from "../core/songview.ts";
-import { EXTS, kindOfFile, META_DIR, validateName, type Workspace } from "../core/store.ts";
+import { sampleRefs } from "../core/samples.ts";
+import { EXTS, kindOfFile, META_DIR, SAMPLES_DIR, validateName, type Workspace } from "../core/store.ts";
 import { render } from "../core/synth.ts";
 import { VERSION } from "../core/version.ts";
 import { encodeWav } from "../core/wav.ts";
@@ -133,6 +134,10 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
           const focus = await ws.getFocus();
           if (focus) broadcast("focus", focus);
         });
+      } else if (rel.startsWith(`${SAMPLES_DIR}/`) && /\.wav$/i.test(rel)) {
+        // A recording changed: sounds and songs that play it re-render.
+        const sample = rel.slice(SAMPLES_DIR.length + 1).replace(/\.wav$/i, "");
+        schedule(`s:${sample}`, () => broadcast("change", { sample }));
       } else if (kindOfFile(rel) && !rel.startsWith(".") && !rel.includes("/.")) {
         const name = rel.slice(0, -EXTS[kindOfFile(rel)!].length);
         schedule(`c:${name}`, () => broadcast("change", { name }));
@@ -147,16 +152,22 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
   }, 25000);
   heartbeat.unref();
 
-  /** A song's render stamp: its own save time plus the content of the sounds it uses. */
+  /** Adds the state of the recorded samples a spec plays to a render stamp. */
+  const withSamples = (stamp: string, spec: unknown): string => {
+    const s = ws.sampleStamp(sampleRefs(spec));
+    return s ? `${stamp}~s${s}` : stamp;
+  };
+
+  /** A song's render stamp: its own save time plus the content of the sounds and samples it uses. */
   const songStamp = (doc: SongDoc): string => {
-    if (!doc.sounds.size) return doc.updated;
-    const h = createHash("sha1").update(JSON.stringify([...doc.sounds].sort(([a], [b]) => a.localeCompare(b)))).digest("hex").slice(0, 10);
-    return `${doc.updated}~${h}`;
+    const sounds = [...doc.sounds].sort(([a], [b]) => a.localeCompare(b));
+    const base = sounds.length ? `${doc.updated}~${createHash("sha1").update(JSON.stringify(sounds)).digest("hex").slice(0, 10)}` : doc.updated;
+    return withSamples(base, [doc.spec, ...doc.sounds.values()]);
   };
 
   const loadDoc = async (name: string): Promise<{ doc: SfxDoc; stamp: string }> => {
     const doc = await ws.load(name);
-    return { doc, stamp: doc.updated };
+    return { doc, stamp: withSamples(doc.updated, doc.spec) };
   };
 
   const handle = async (req: http.IncomingMessage, res: http.ServerResponse) => {
@@ -217,6 +228,7 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
           raw,
           updated: songStamp(doc),
           sounds: [...doc.sounds.keys()],
+          samples: sampleRefs([doc.spec, ...doc.sounds.values()]),
           category: "music",
           notes: doc.spec.notes ?? "",
           variations: 1,
@@ -252,24 +264,27 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
         const name = validateName(url.searchParams.get("name") ?? "");
         const raw = await ws.readRaw(name);
         let doc: SfxDoc;
+        let rep;
+        let sfx;
         try {
           doc = docFromJSON(JSON.parse(raw));
+          rep = buildReport(doc.spec);
+          sfx = resolveSfx(doc.spec, 1);
         } catch (e) {
           return sendJSON(res, 200, { name, raw, error: (e as Error).message });
         }
-        const rep = buildReport(doc.spec);
-        const sfx = resolveSfx(doc.spec, 1);
         return sendJSON(res, 200, {
           name,
           raw,
-          updated: doc.updated,
+          updated: withSamples(doc.updated, doc.spec),
+          samples: sampleRefs(doc.spec),
           category: sfx.category,
           notes: doc.spec.notes ?? "",
           variations: sfx.variations,
           loop: sfx.loop !== null,
           layers: layerNames(doc.spec).map((n, i) => ({
             name: n,
-            wave: typeof doc.spec.layers[i].wave === "string" ? doc.spec.layers[i].wave : "pick",
+            wave: doc.spec.layers[i].sample !== undefined ? "sample" : typeof doc.spec.layers[i].wave === "string" ? doc.spec.layers[i].wave : "pick",
             muted: doc.spec.layers[i].mute === true,
           })),
           target: sfx.master.level,

@@ -723,10 +723,11 @@ function connect() {
     $("status").title = "Live updates: reconnecting…";
   };
   es.addEventListener("change", async (e) => {
-    const { name } = JSON.parse(e.data);
-    await loadList();
-    // A song also re-renders when a sound effect it uses changes.
-    if (name === state.current || state.info?.sounds?.includes(name)) {
+    const { name, sample } = JSON.parse(e.data);
+    if (!sample) await loadList();
+    // A sound or song also re-renders when a recording it plays, or (songs) a sound effect it uses, changes.
+    const affected = sample ? state.info?.samples?.includes(sample) : name === state.current || state.info?.sounds?.includes(name);
+    if (affected) {
       const adaptiveClip = ad.playing ? ad.cur?.name ?? "main" : null;
       await loadSound(state.current, { keepState: true });
       if (adaptiveClip && state.info?.adaptive) adPlay(adClip(adaptiveClip) ? adaptiveClip : "main");

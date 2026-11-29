@@ -3,6 +3,7 @@ import { LOOP_LOUDNESS_WINDOW, LOUDNESS_WINDOW, loudnessMax } from "./analysis.t
 import { applyFx, dcBlock, fxTail, limit, peak, scale, series, trimTail } from "./dsp.ts";
 import { planLevel } from "./level.ts";
 import { dbToGain, gainToDb } from "./notes.ts";
+import { hermite, sampleData } from "./samples.ts";
 import { MAX_SECONDS, mixSeed, resolveSfx, rng, type Env, type Layer, type Sfx, type SfxSpec, type Wave } from "./sfx.ts";
 
 export const DEFAULT_RATE = 44100;
@@ -141,7 +142,28 @@ function renderLayerOnce(l: Layer, sfx: Sfx, sr: number, extraPitch: number, pla
     }
   }
 
-  if (TONAL.includes(l.wave)) {
+  if (l.sample) {
+    // A recording, read at a rate that follows the pitch (Hermite interpolation between frames).
+    const smp = sampleData(l.sample.name);
+    const x = smp.data;
+    const a = l.sample.from * smp.sampleRate;
+    const b = l.sample.to * smp.sampleRate;
+    const lp = l.sample.loop ? (smp.loop ? [smp.loop.start, smp.loop.end + 1] : [a, b]) : null;
+    const base = smp.sampleRate / sr;
+    const dir = l.sample.reverse ? -1 : 1;
+    let p = dir > 0 ? a : b - 1;
+    for (let i = 0; i < nc; i++) {
+      if (lp) {
+        const span = lp[1] - lp[0];
+        if (span > 1) {
+          if (dir > 0 && p >= lp[1]) p -= span * Math.ceil((p - lp[1] + 1e-9) / span);
+          if (dir < 0 && p < lp[0]) p += span * Math.ceil((lp[0] - p) / span);
+        }
+      } else if (p >= b || p < a) break;
+      out[i] = hermite(x, p);
+      p += dir * base * Math.pow(2, st[i] / 12);
+    }
+  } else if (TONAL.includes(l.wave as Wave)) {
     const voices = l.unison?.voices ?? 1;
     const ratios: number[] = [];
     const phases = new Float64Array(voices);
@@ -174,7 +196,7 @@ function renderLayerOnce(l: Layer, sfx: Sfx, sr: number, extraPitch: number, pla
             modPh[v] += (fv * fmRatio[i]) / sr;
             modPh[v] -= Math.floor(modPh[v]);
           }
-          s += osc(l.wave, ph, dt, duty ? duty[i] : 0.5, blep);
+          s += osc(l.wave as Wave, ph, dt, duty ? duty[i] : 0.5, blep);
         }
         phases[v] += Math.min(dt, 0.5);
         phases[v] -= Math.floor(phases[v]);

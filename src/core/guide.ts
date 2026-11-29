@@ -37,6 +37,7 @@ Random per variation: {"rand": [min, max]} or {"pick": [a, b, c]} anywhere a val
 
 Layer fields:
 - wave: sine | triangle | saw | square | pulse | noise | pink | brown | chipnoise | metal | dust
+- or sample: a recorded WAV from the workspace samples/ folder instead of wave and freq (topic samples)
 - freq (default 440; chipnoise 8000; dust 20 = crackles per second), duty (pulse width, default 0.25), pitch (semitones), start (s)
 - length: gate in seconds. attack → hold → decay → sustain happen inside the gate; release starts at its end. Percussive layers (sustain 0): leave length out, it becomes attack + hold + decay; a shorter length cuts the decay (audit warns). Held layers (sustain > 0) need it.
 - env: attack (0.002), hold (0), decay (0), sustain (1), release (0.03), curve "exp" (default) | "lin"
@@ -275,6 +276,16 @@ Reading the results: the summary gives "Harmony by bar" (chord names and roman n
 Cheat sheet: C major chords I C, ii Dm, iii Em, IV F, V G, vi Am, vii° Bdim. A minor: i Am, ii° Bdim, III C, iv Dm, v Em (V E with G# in harmonic minor), VI F, VII G. Intervals in semitones: 3 minor third, 4 major third, 5 fourth, 7 fifth, 12 octave.
 
 Adaptive music (stems that fade with intensity, clips that switch on the bar): topic adaptive.`,
+
+  samples: `# Recorded samples
+Synthesis does tones, noise and chip sounds well; real sources (steps on a particular floor, cloth, glass, wood, voices, a real kick) sound best from recordings. WAV files in <workspace>/samples/ play as layers; import_sample copies a file or a whole pack there and reports each one's length, level, leading silence and pitch; list_sounds lists them.
+A layer: {"name": "step", "sample": {"pick": ["steps/wood-01", "steps/wood-02", "steps/wood-03"]}, "pitch": {"rand": [-1, 1]}, "fx": [{"type": "lowpass", "cutoff": 7000}]}
+- sample: a name ("steps/wood-01"); {"pick": [...]} for a different take per variation (with variations ≥ the takes, each gets one); or {"file", "from", "to", "reverse", "loop"}: from/to in seconds cut a part (skip leading silence, take one hit out of a longer recording; they may be {"rand"}).
+- pitch transposes the recording and changes its speed, as a sampler does (+12 = an octave up, twice as fast). freq, duty, fm and unison do not apply; everything else does: start, env, gain, tremolo, vibrato, arp, repeat, layer and master fx, variations, the level stage.
+- Without length the layer plays its whole part at its pitch; length (with env) cuts and shapes it. loop: true repeats the part (or the WAV's own loop points) while the gate is held, and then needs a length.
+- Mix recordings with synthesis: a recorded step plus a short low sine thump for weight; a recorded whoosh under a swept filter; a hit sample with a noise tail and reverb. Small rand on pitch and gain on top of several takes keeps repeats from sounding identical.
+- Songs: a sampled instrument is {"layers": [{"sample": "keys/c4"}], "root": "C4"} (root = the note the recording plays; import_sample reports it); a kit hit is {"layers": [{"sample": "drums/kick-01"}]}, or {"sound": …} a workspace sound that uses one.
+- Only use recordings the user has the right to use (their own, CC0 or licensed packs) and say where they came from in the sound's notes. Exports render the samples into the WAVs; the game needs nothing else.`,
 
   adaptive: `# Adaptive music
 Music that follows play: layers join as tension rises (stems + intensity), and sections change with the situation (clips + transitions). Both live in one song; the player previews them as the game will play them, and export "godot-adaptive" builds them for Godot. Demo: create_song preset "adaptive-overworld".

@@ -8,6 +8,7 @@
  */
 import { z } from "zod";
 import { isNote, noteToFreq } from "./notes.ts";
+import { sampleData, sampleName } from "./samples.ts";
 
 export const FORMAT_VERSION = 1;
 export const MAX_SECONDS = 30;
@@ -175,13 +176,32 @@ export const zFx = z.discriminatedUnion(
   { error: "Unknown fx type: use lowpass, highpass, bandpass, notch, peak, lowshelf, highshelf, drive, crush, comb, delay or reverb." },
 );
 
+const zPickName = z.object({ pick: z.array(z.string()).min(1).max(32) }).strict();
+const zSample = z
+  .union([
+    z.string(),
+    zPickName,
+    z
+      .object({
+        file: z.union([z.string(), zPickName]),
+        from: zNum.optional().describe("Seconds into the file to start at: skip silence, or take one hit from a longer take."),
+        to: zNum.optional().describe("Seconds into the file to stop at (default: its end)."),
+        reverse: z.boolean().optional(),
+        loop: z.boolean().optional().describe("Loop the WAV's loop points (else from…to) while the gate is held: sustained sampled notes."),
+      })
+      .strict(),
+  ])
+  .describe('A recorded WAV in the workspace samples/ folder: "steps/wood_1", {"pick": ["steps/wood_1", "steps/wood_2"]} (a take per variation) or {"file", "from", "to", "reverse", "loop"}. pitch transposes it (0 = as recorded).');
+
 export const zLayer = z
   .object({
     name: z.string().min(1).max(40).optional().describe("Short name, e.g. body, click, tail."),
+    sample: zSample.optional(),
     wave: z
       .union([z.enum(WAVES), z.object({ pick: z.array(z.enum(WAVES)).min(1) }).strict()])
+      .optional()
       .describe(
-        "sine, triangle, saw, square, pulse (duty), noise (white), pink, brown, chipnoise (sample-and-hold noise, freq = new values per second), metal (tonal 1-bit noise at pitch freq), dust (random single clicks, freq = clicks per second: crackle, rain, gravel).",
+        "sine, triangle, saw, square, pulse (duty), noise (white), pink, brown, chipnoise (sample-and-hold noise, freq = new values per second), metal (tonal 1-bit noise at pitch freq), dust (random single clicks, freq = clicks per second: crackle, rain, gravel). Not with sample.",
       ),
     freq: zParam.optional().describe('Hz or note ("C5"). Default 440 (chipnoise 8000, dust 20). Ignored by noise/pink/brown.'),
     duty: zParam.optional().describe("Pulse width 0.05–0.95 (pulse only, default 0.25)."),
@@ -491,7 +511,10 @@ export type Fx =
 export interface Layer {
   index: number;
   name: string;
-  wave: Wave;
+  /** "sample" plays a recording (see sample) instead of an oscillator or noise. */
+  wave: Wave | "sample";
+  /** A recorded WAV: the part from…to (seconds into the file) is played, transposed by the pitch. */
+  sample?: { name: string; from: number; to: number; reverse: boolean; loop: boolean };
   freq: Param;
   duty: Param;
   start: number;
@@ -674,10 +697,37 @@ class Resolver {
     return out;
   }
 
+  sample(raw: unknown): NonNullable<Layer["sample"]> {
+    this.path.push("sample");
+    const o = (typeof raw === "string" ? { file: raw } : raw) as Record<string, unknown>;
+    if (typeof o.file !== "string") this.fail("expected a sample name", "file");
+    const name = sampleName(o.file as string);
+    let data;
+    try {
+      data = sampleData(name);
+    } catch (e) {
+      return this.fail((e as Error).message);
+    }
+    const dur = data.data.length / data.sampleRate;
+    const from = this.num(o.from, "from", [0, dur], 0);
+    const to = this.num(o.to, "to", [0, dur], dur);
+    if (to - from < 0.001) this.fail(`must be after from (${round(from)} s)`, "to");
+    this.path.pop();
+    return { name, from, to, reverse: o.reverse === true, loop: o.loop === true };
+  }
+
   layer(raw: Record<string, unknown>, index: number): Layer {
     this.path.push("layers", String(index));
-    const wave = raw.wave as Wave;
-    if (!WAVES.includes(wave)) this.fail(`unknown wave "${String(wave)}"`, "wave");
+    const isSample = raw.sample !== undefined;
+    if (isSample) {
+      if (raw.wave !== undefined) this.fail("give wave or sample, not both", "wave");
+      for (const k of ["freq", "duty", "fm", "unison"]) {
+        if (raw[k] !== undefined) this.fail(`does not apply to a sample layer${k === "freq" ? " (transpose it with pitch, in semitones)" : ""}`, k);
+      }
+    } else if (raw.wave === undefined) this.fail("required (an oscillator or noise), or give sample (a recorded WAV)", "wave");
+    const wave = isSample ? "sample" : (raw.wave as Wave);
+    if (!isSample && !WAVES.includes(wave as Wave)) this.fail(`unknown wave "${String(wave)}"`, "wave");
+    const sample = isSample ? this.sample(raw.sample) : undefined;
     const env = (raw.env ?? {}) as Record<string, unknown>;
     this.path.push("env");
     const e: Env = {
@@ -713,14 +763,22 @@ class Resolver {
       length:
         raw.length === undefined && e.sustain === 0
           ? Math.max(0.001, e.attack + e.hold + e.decay)
-          : raw.length === undefined
-            ? this.fail("required when env.sustain > 0 (the level holds until the gate ends); percussive layers (sustain 0) may leave it out", "length")
-            : this.num(raw.length, "length", [0.001, MAX_SECONDS]),
+          : raw.length === undefined && sample && !sample.loop
+            ? Math.min(MAX_SECONDS, (sample.to - sample.from) / Math.pow(2, this.num(raw.pitch, "pitch", [-48, 48], 0) / 12))
+            : raw.length === undefined
+              ? this.fail(
+                  sample
+                    ? "required for a looping sample (how long to hold it)"
+                    : "required when env.sustain > 0 (the level holds until the gate ends); percussive layers (sustain 0) may leave it out",
+                  "length",
+                )
+              : this.num(raw.length, "length", [0.001, MAX_SECONDS]),
       env: e,
       gain: this.param(raw.gain, "gain", "plain", [-96, 24], 0),
       pitch: this.num(raw.pitch, "pitch", [-48, 48], 0),
       fx: this.fx(raw.fx as unknown[] | undefined, "fx"),
       mute: raw.mute === true,
+      ...(sample ? { sample } : {}),
     };
     if (vib)
       layer.vibrato = sub("vibrato", () => ({
@@ -793,6 +851,12 @@ export function resolveSfx(spec: SfxSpec, variation = 1): Sfx {
     },
   };
   r.path.length = 0;
+  rolled.layers.forEach((raw, i) => {
+    const l = layers[i];
+    if (l.sample && !l.sample.loop && raw.length === undefined && l.env.sustain > 0) {
+      l.length = Math.min(MAX_SECONDS, (l.sample.to - l.sample.from) / Math.pow(2, (l.pitch + master.pitch) / 12));
+    }
+  });
   const loopRaw = roll(spec.loop, seed, v, "loop");
   const loop =
     loopRaw === true

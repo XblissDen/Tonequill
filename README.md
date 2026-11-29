@@ -21,6 +21,8 @@ Claude can't hear the sounds it makes, so Tonequill gives it three substitutes, 
 
 ## What it makes
 
+Layers can also be **recordings**: `import_sample` copies WAV files or a whole sample pack into `samples/`, and a layer plays one (`{"sample": "steps/wood-01"}`), a different take per variation (`{"pick": [...]}`), a slice, reversed or looped, transposed by `pitch`, through the same envelopes, effects and level stage as synthesized layers.
+
 The built-in presets are starting points that Claude then shapes: coin, powerup, jump, laser, explosion, hit, hurt, footsteps (dirt/grass and wooden floor), whoosh, magic, alarm, a UI set (click, confirm, cancel, error), and seamless ambience loops (fire, rain, wind).
 
 Sounds that repeat get **variations**. Put `{"rand": [min, max]}` or `{"pick": [...]}` on any value, set `"variations": 5`, and every variation rolls its own values. Rolls are stable, so editing one value does not reshuffle the rest.
@@ -117,6 +119,7 @@ Player keys: `space` play, `1`–`9` variation, `r` random (with pitch jitter), 
 | `play` | Plays a sound in the player: one variation, `random` or `sequence`; adaptive songs at a `clip` and `intensity`. |
 | `export` | `wav` or `godot-randomizer`; sample rate, bit depth, subset of variations, random pitch/volume. Songs: `wav` (loop points), `midi` or `godot-adaptive`. |
 | `manage_sound` | Duplicate, rename, delete (to trash), undo, notes. |
+| `import_sample` | Copies a WAV or a folder of them into `samples/` and reports length, level, leading silence and pitch. |
 | `analyze_wav` | Measures and previews any WAV file. |
 | `open_player` | Opens the player in the browser. |
 
@@ -192,6 +195,7 @@ Other engines: export `wav` and pick a random file on each play.
 tonequill-audio/            workspace (TONEQUILL_DIR)
   coin.sfx.json             one sound; folders allowed: ui/click.sfx.json
   theme.song.json           one song
+  samples/                  recorded WAVs that layers play (import_sample copies them here)
   exports/                  default export folder
   .tonequill/               history (undo), trash, player focus; git-ignored automatically
 ```

@@ -17,6 +17,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { PRESET_NAMES } from "../src/core/presets.ts";
 import { RECIPES } from "../src/core/recipes.ts";
 import { SONG_PRESET_NAMES } from "../src/core/songpresets.ts";
+import { encodeWav } from "../src/core/wav.ts";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
 const dir = path.resolve(process.argv[2] ?? (await mkdtemp(path.join(os.tmpdir(), "tonequill-smoke-"))));
@@ -53,12 +54,12 @@ async function call(name: string, args: Record<string, unknown>, expectError = f
   return text;
 }
 
-const SCRATCH = ["smoke/coin", "smoke/zap", "smoke/zap2", "smoke/zap-renamed", "smoke/steps", "smoke/theme", "smoke/theme2", "smoke/kick", "smoke/kick2", "smoke/groove", "smoke/adaptive"];
+const SCRATCH = ["smoke/coin", "smoke/zap", "smoke/zap2", "smoke/zap-renamed", "smoke/steps", "smoke/theme", "smoke/theme2", "smoke/kick", "smoke/kick2", "smoke/groove", "smoke/adaptive", "smoke/sampled"];
 for (const n of SCRATCH) await client.callTool({ name: "manage_sound", arguments: { action: "delete", name: n } });
 
 const tools = (await client.listTools()).tools.map((t) => t.name);
 console.log(`Tools (${tools.length}): ${tools.join(", ")}`);
-assert.equal(tools.length, 15);
+assert.equal(tools.length, 16);
 
 await call("guide", { topic: "workflow" }, false, true);
 await call("guide", { topic: "all" }, false, true);
@@ -195,6 +196,43 @@ has(t, "songs smoke/groove use it");
 t = await call("render_preview", { name: "smoke/groove" }, true);
 has(t, 'no sound effect "smoke/kick2"');
 await call("manage_sound", { action: "delete", name: "smoke/groove" }, false, true);
+
+// ---- recorded samples ----
+{
+  // A stand-in recording: a 220 Hz knock with a noisy start, 0.05 s of silence before it.
+  const sr = 44100;
+  const x = new Float32Array(Math.round(0.45 * sr));
+  for (let i = Math.round(0.05 * sr); i < x.length; i++) {
+    const t = i / sr - 0.05;
+    x[i] = (0.6 * Math.sin(2 * Math.PI * 220 * t) + (t < 0.01 ? 0.4 * Math.sin(i * 12.9898) : 0)) * Math.exp(-t * 9);
+  }
+  const src = path.join(shots, "Knock Take 1.wav");
+  await writeFile(src, encodeWav(x, sr, 16));
+  t = await call("import_sample", { path: src, name: "smoke/knock", overwrite: true });
+  has(t, "smoke/knock: 0.45 s, mono, 44100 Hz");
+  has(t, "starts after 50 ms");
+  has(t, "pitch A3");
+  await call("import_sample", { path: src, name: "smoke/knock" }, true);
+  t = await call("create_sfx", {
+    name: "smoke/sampled",
+    overwrite: true,
+    spec: {
+      category: "hit",
+      variations: 3,
+      layers: [
+        { name: "knock", sample: { file: "smoke/knock", from: 0.05 }, pitch: { rand: [-2, 2] } },
+        { name: "thump", wave: "sine", freq: [[0, 120], [0.08, 50]], env: { decay: 0.12, sustain: 0 } },
+      ],
+    },
+    preview: true,
+  });
+  has(t, "layers: knock, thump");
+  t = await call("edit_sfx", { name: "smoke/sampled", set: [{ path: "layers.knock.sample", value: "smoke/nope" }] }, true);
+  has(t, 'no sample "smoke/nope"');
+  t = await call("list_sounds", {});
+  has(t, "- smoke/knock: 0.45 s, mono, 44100 Hz");
+  await call("export", { name: "smoke/sampled", format: "wav" });
+}
 
 // ---- adaptive music ----
 await call("guide", { topic: "adaptive" }, false, true);

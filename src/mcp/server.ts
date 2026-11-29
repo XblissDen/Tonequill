@@ -27,6 +27,7 @@ import { PRESET_NAMES, PRESETS } from "../core/presets.ts";
 import { renderPreview, renderVariations } from "../core/preview.ts";
 import { buildReport, headline, summaryText } from "../core/report.ts";
 import { CATEGORIES, MAX_VARIATIONS, newDoc, parseSpec, resolveSfx, stringifySpec, type SfxDoc, type SfxSpec } from "../core/sfx.ts";
+import { setSampleSource } from "../core/samples.ts";
 import { defaultWorkspaceDir, validateName, Workspace } from "../core/store.ts";
 import { render, SAMPLE_RATES } from "../core/synth.ts";
 import { VERSION } from "../core/version.ts";
@@ -45,6 +46,7 @@ function argValue(flag: string): string | undefined {
 }
 
 const ws = new Workspace(argValue("--dir") ?? process.env.TONEQUILL_DIR ?? defaultWorkspaceDir(process.cwd()));
+setSampleSource(ws.sampleSource());
 const log = (...a: unknown[]) => console.error("[tonequill]", ...a);
 
 let playerPromise: Promise<string | null> | null = null;
@@ -141,7 +143,7 @@ const zSpec = z
       .array(z.record(z.string(), z.unknown()))
       .min(1)
       .describe(
-        'Synth layers: {name, wave, freq, length, env{attack,hold,decay,sustain,release}, gain, pitch, start, vibrato, tremolo, arp, fm, unison, fx[], repeat, mute}. Full reference: guide topic "format".',
+        'Synth layers: {name, wave, freq, length, env{attack,hold,decay,sustain,release}, gain, pitch, start, vibrato, tremolo, arp, fm, unison, fx[], repeat, mute}, or sample layers {sample: "steps/wood_1" | {pick: [...]} | {file, from, to, reverse, loop}} instead of wave/freq. Full reference: guide topic "format", samples: topic "samples".',
       ),
     master: z.record(z.string(), z.unknown()).optional().describe("{fx[], pitch, gain, level{mode,target,ceiling,limit}}"),
   })
@@ -163,7 +165,7 @@ const zLayerOp = z.discriminatedUnion("action", [
 // ---------- server ----------
 
 const INSTRUCTIONS = `Tonequill is a local sound-effects studio for games. You design sounds as synth layers + effects in *.sfx.json files; the user listens in a live browser player (open_player, play) and exports WAVs or Godot resources.
-Before your first sound in a session, read guide (topic "workflow", then "format"); read "synthesis", "recipes", "levels", "variations" or "godot" when relevant, and "retro" (sfxr-style 8-bit), "percussion" (drums, metal, bells, FM) "everyday" (phone tones, sirens, bubbles, doors, motors, hum, gravel and snow steps) or "ambience" (seamless loops: fire, rain, wind) for ready-to-use specs.
+Before your first sound in a session, read guide (topic "workflow", then "format"); read "synthesis", "recipes", "levels", "variations" or "godot" when relevant, and "retro" (sfxr-style 8-bit), "percussion" (drums, metal, bells, FM) "everyday" (phone tones, sirens, bubbles, doors, motors, hum, gravel and snow steps) or "ambience" (seamless loops: fire, rain, wind) for ready-to-use specs, and "samples" to build on recordings (import_sample).
 You cannot hear: every create/edit returns measurements (length, loudness, envelope, pitch path, band balance, warnings). Check them against your intent and use render_preview (waveform, level, spectrogram, per-layer lanes, variations) before calling a sound done; run audit at the end, then play it for the user and ask for feedback.
 Music: create_song / edit_song / get_song write songs (*.song.json): instruments, patterns as rows of steps, and a sequence; read guide topic "music" first, and "adaptive" for stems, intensity levels and clips that switch in game. Every song change returns the chords by bar, part ranges and notes outside the key; render_preview shows the piano roll.
 Sounds are files <workspace>/<name>.sfx.json, songs <name>.song.json (workspace: ${ws.root}). Exports go to <workspace>/exports unless outDir is given.`;
@@ -185,14 +187,21 @@ server.registerTool(
   "list_sounds",
   {
     title: "List sounds",
-    description: "Lists all sounds in the workspace with category, layers and variations.",
+    description: "Lists all sounds and songs in the workspace, and the recorded samples in samples/.",
     inputSchema: {},
     annotations: { readOnlyHint: true },
   },
   async () =>
     run(async () => {
       const items = await ws.list();
-      if (!items.length) return ok(`No sounds yet in ${ws.root}. Create one with create_sfx (presets: ${PRESET_NAMES.join(", ")}).`);
+      const samples = await ws.listSamples();
+      const sampleText = samples.length
+        ? `\n${samples.length} sample(s) in samples/ (use as layers: {"sample": name}):\n${samples
+            .slice(0, 200)
+            .map((x) => (x.error ? `- ${x.name}: unreadable (${x.error})` : `- ${x.name}: ${x.duration.toFixed(2)} s, ${x.channels === 1 ? "mono" : `${x.channels} ch`}, ${x.sampleRate} Hz`))
+            .join("\n")}${samples.length > 200 ? "\n- …" : ""}`
+        : "";
+      if (!items.length) return ok(`No sounds yet in ${ws.root}. Create one with create_sfx (presets: ${PRESET_NAMES.join(", ")}).${sampleText}`);
       const lines = items.map((s) =>
         s.error
           ? `- ${s.name}: unreadable (${s.error})`
@@ -200,7 +209,7 @@ server.registerTool(
             ? `- ${s.name}: song, ${s.tempo} BPM${s.loop ? ", loops" : ""}${s.notes ? ` · ${s.notes.slice(0, 80)}` : ""}`
             : `- ${s.name}: ${s.category ?? "other"}, ${s.layers} layer(s), ${s.variations} variation(s)${s.loop ? ", loop" : ""}${s.notes ? ` · ${s.notes.slice(0, 80)}` : ""}`,
       );
-      return ok(`${items.length} sound(s) in ${ws.root}:\n${lines.join("\n")}`);
+      return ok(`${items.length} sound(s) in ${ws.root}:\n${lines.join("\n")}${sampleText}`);
     }),
 );
 
@@ -630,6 +639,33 @@ server.registerTool(
         `${file}: ${wav.channels} channel(s) (analyzed as mono), ${wav.sampleRate} Hz, ${wav.bits}-bit\n${analysisText(an)}\nTimeline:\n${timelineText(an)}`,
         [imageContent(png)],
       );
+    }),
+);
+
+server.registerTool(
+  "import_sample",
+  {
+    title: "Import samples",
+    description:
+      'Copies recorded WAV files into the workspace samples/ folder so sound layers can play them ({"sample": name}): one file, or a folder of them (a sample pack, subfolders kept). Returns each sample\'s length, level, leading silence and pitch. Only use recordings the user has the right to use (their own, CC0 or licensed).',
+    inputSchema: {
+      path: z.string().describe("A .wav file or a folder of them (absolute, or relative to the workspace)."),
+      name: z.string().optional().describe('Sample name for a file ("steps/wood_1"), or folder for a folder ("steps/wood"). Default: the file or folder name.'),
+      overwrite: z.boolean().optional(),
+    },
+  },
+  async (a) =>
+    run(async () => {
+      const names = await ws.importSamples(path.resolve(ws.root, a.path), a.name, a.overwrite === true);
+      const lines = names.map((n, i) => {
+        const d = ws.loadSample(n)!;
+        if (i >= 40) return `- ${n}`;
+        const an = analyze(d.data, d.sampleRate);
+        const pitch = an.pitchPath.length ? ` · pitch ${an.pitchPath.slice(0, 3).join(" → ")}` : " · no clear pitch";
+        const lead = an.leadingSilence > 0.005 ? ` · starts after ${Math.round(an.leadingSilence * 1000)} ms (sample.from skips it)` : "";
+        return `- ${n}: ${an.duration.toFixed(2)} s, ${d.channels === 1 ? "mono" : `${d.channels} ch (mixed to mono)`}, ${d.sampleRate} Hz · ${an.loudness.toFixed(1)} LUFS · peak ${an.peakDb.toFixed(1)} dBFS${lead}${pitch}`;
+      });
+      return ok(`Imported ${names.length} sample(s) into ${ws.samplesDir}:\n${lines.join("\n")}\nUse them as layers: {"sample": "${names[0]}"}${names.length > 1 ? `, or {"sample": {"pick": [${names.slice(0, 3).map((n) => `"${n}"`).join(", ")}…]}} for a different take per variation` : ""}.`);
     }),
 );
 

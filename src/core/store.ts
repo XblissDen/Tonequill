@@ -1,5 +1,8 @@
-import { existsSync, promises as fs } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, statSync, promises as fs } from "node:fs";
 import path from "node:path";
+import { sampleName, type SampleData, type SampleSource } from "./samples.ts";
+import { decodeWav } from "./wav.ts";
 import { docFromJSON, docToJSON, stringifySpec, type SfxDoc, type SfxSpec } from "./sfx.ts";
 import { songDocFromJSON, songDocToJSON, songSoundRefs, type SongDoc } from "./song.ts";
 
@@ -8,6 +11,7 @@ export const EXTS: Record<Kind, string> = { sfx: ".sfx.json", song: ".song.json"
 const KINDS = Object.keys(EXTS) as Kind[];
 export const META_DIR = ".tonequill";
 export const EXPORTS_DIR = "exports";
+export const SAMPLES_DIR = "samples";
 /** Workspace folder name when none is given. */
 export const DEFAULT_DIR = "tonequill-audio";
 
@@ -36,6 +40,34 @@ function sameName(written: string, name: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** A sample name ("steps/wood_1"); throws when it has characters a sound name could not have. */
+export function validateSampleName(name: string): string {
+  const n = sampleName(name);
+  if (n.length === 0 || n.length > 120 || !NAME_RE.test(n)) {
+    throw new Error(`Invalid sample name "${name}". Use letters, digits, "-" and "_", optionally in folders like "steps/wood_1".`);
+  }
+  return n;
+}
+
+/** "Footstep Wood 01.wav" → "footstep-wood-01": a file name made into a sample name. */
+export function sampleNameFromFile(file: string): string {
+  const base = path.basename(file).replace(/\.wav$/i, "");
+  const n = base
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^[-_]+|[-_]+$/g, "");
+  return n || "sample";
+}
+
+export interface SampleSummary {
+  name: string;
+  duration: number;
+  channels: number;
+  sampleRate: number;
+  error?: string;
 }
 
 /** The kind of a workspace file name, or null for other files. */
@@ -105,6 +137,7 @@ export function serializeSong(doc: SongDoc): string {
 export class Workspace {
   readonly root: string;
   private readonly locks = new Map<string, Promise<unknown>>();
+  private readonly samples = new Map<string, { mtime: number; size: number; data: SampleData }>();
 
   constructor(root: string) {
     this.root = path.resolve(root);
@@ -116,6 +149,134 @@ export class Workspace {
 
   get exportsDir(): string {
     return path.join(this.root, EXPORTS_DIR);
+  }
+
+  get samplesDir(): string {
+    return path.join(this.root, SAMPLES_DIR);
+  }
+
+  sampleFile(name: string): string {
+    return path.join(this.samplesDir, ...validateSampleName(name).split("/")) + ".wav";
+  }
+
+  /**
+   * A sample's audio (mono mixdown), or null when the file is missing. Synchronous, for rendering;
+   * decoded once and kept until the file changes.
+   */
+  loadSample(name: string): SampleData | null {
+    let file: string;
+    try {
+      file = this.sampleFile(name);
+    } catch {
+      return null;
+    }
+    let st;
+    try {
+      st = statSync(file);
+    } catch {
+      return null;
+    }
+    const n = validateSampleName(name);
+    const hit = this.samples.get(n);
+    if (hit && hit.mtime === st.mtimeMs && hit.size === st.size) return hit.data;
+    const wav = decodeWav(readFileSync(file));
+    const data: SampleData = { name: n, sampleRate: wav.sampleRate, data: wav.samples, channels: wav.channels, loop: wav.loop ?? null };
+    this.samples.set(n, { mtime: st.mtimeMs, size: st.size, data });
+    return data;
+  }
+
+  /** The source to install with setSampleSource, so renders read this workspace's samples/. */
+  sampleSource(): SampleSource {
+    return (name) => this.loadSample(name);
+  }
+
+  /** Changes whenever one of these samples changes (for render caches). */
+  sampleStamp(names: readonly string[]): string {
+    if (!names.length) return "";
+    const h = createHash("sha1");
+    for (const n of [...names].sort()) {
+      let m = "missing";
+      try {
+        const st = statSync(this.sampleFile(n));
+        m = `${st.mtimeMs}:${st.size}`;
+      } catch {
+        // A missing sample fails the render anyway.
+      }
+      h.update(`${n}=${m};`);
+    }
+    return h.digest("hex").slice(0, 10);
+  }
+
+  async listSamples(): Promise<SampleSummary[]> {
+    const out: SampleSummary[] = [];
+    const walk = async (dir: string, prefix: string): Promise<void> => {
+      let entries;
+      try {
+        entries = await fs.readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
+        if (e.isDirectory()) {
+          if (!e.name.startsWith(".")) await walk(path.join(dir, e.name), `${prefix}${e.name}/`);
+          continue;
+        }
+        if (!e.isFile() || !/\.wav$/i.test(e.name)) continue;
+        const name = prefix + e.name.replace(/\.wav$/i, "");
+        try {
+          const d = this.loadSample(validateSampleName(name));
+          if (d) out.push({ name, duration: d.data.length / d.sampleRate, channels: d.channels, sampleRate: d.sampleRate });
+        } catch (err) {
+          out.push({ name, duration: 0, channels: 0, sampleRate: 0, error: (err as Error).message });
+        }
+      }
+    };
+    await walk(this.samplesDir, "");
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /**
+   * Copies WAV files into samples/: one file (to name, default its own name), or every WAV in a folder
+   * and its subfolders (into the folder name, default the folder's own name). Returns the new names.
+   */
+  async importSamples(src: string, name?: string, overwrite = false): Promise<string[]> {
+    const st = await fs.stat(src).catch(() => null);
+    if (!st) throw new Error(`"${src}" does not exist.`);
+    const jobs: { from: string; to: string }[] = [];
+    if (st.isDirectory()) {
+      const base = name ? validateSampleName(name) : sampleNameFromFile(src);
+      const walk = async (dir: string, prefix: string): Promise<void> => {
+        for (const e of await fs.readdir(dir, { withFileTypes: true })) {
+          const p = path.join(dir, e.name);
+          if (e.isDirectory()) await walk(p, `${prefix}${sampleNameFromFile(e.name)}/`);
+          else if (e.isFile() && /\.wav$/i.test(e.name)) jobs.push({ from: p, to: `${base}/${prefix}${sampleNameFromFile(e.name)}` });
+        }
+      };
+      await walk(src, "");
+      if (!jobs.length) throw new Error(`No .wav files in "${src}".`);
+    } else {
+      jobs.push({ from: src, to: name ? validateSampleName(name) : sampleNameFromFile(src) });
+    }
+    if (jobs.length > 500) throw new Error(`${jobs.length} files: import at most 500 at a time.`);
+    const seen = new Set<string>();
+    for (const j of jobs) {
+      validateSampleName(j.to);
+      if (seen.has(j.to)) throw new Error(`Two files would both become "${j.to}"; rename one or import them separately.`);
+      seen.add(j.to);
+      if (!overwrite && existsSync(this.sampleFile(j.to))) throw new Error(`Sample "${j.to}" already exists (overwrite: true replaces it).`);
+      const buf = await fs.readFile(j.from);
+      try {
+        decodeWav(buf);
+      } catch (e) {
+        throw new Error(`"${j.from}": ${(e as Error).message}`);
+      }
+    }
+    for (const j of jobs) {
+      const dest = this.sampleFile(j.to);
+      await fs.mkdir(path.dirname(dest), { recursive: true });
+      await fs.copyFile(j.from, dest);
+    }
+    return jobs.map((j) => j.to);
   }
 
   file(name: string, kind: Kind = "sfx"): string {
@@ -258,6 +419,8 @@ export class Workspace {
 
   private async write(name: string, kind: Kind, text: string, history: boolean): Promise<void> {
     await this.ensure();
+    const top = validateName(name).split("/")[0].toLowerCase();
+    if (top === SAMPLES_DIR || top === EXPORTS_DIR) throw new Error(`"${top}/" holds ${top === SAMPLES_DIR ? "recorded samples" : "exports"}; pick another folder for "${validateName(name)}".`);
     const other = this.kindOf(name);
     if (other && other !== kind) throw new Error(`"${validateName(name)}" is already a ${other === "song" ? "song" : "sound effect"}; pick another name.`);
     const file = this.file(name, kind);
@@ -378,7 +541,7 @@ export class Workspace {
       }
       for (const e of entries) {
         if (e.isDirectory()) {
-          if (e.name.startsWith(".") || e.name === "node_modules" || (!prefix && e.name === EXPORTS_DIR)) continue;
+          if (e.name.startsWith(".") || e.name === "node_modules" || (!prefix && (e.name === EXPORTS_DIR || e.name === SAMPLES_DIR))) continue;
           await walk(path.join(dir, e.name), `${prefix}${e.name}/`);
           continue;
         }

@@ -3,6 +3,7 @@
  * Standalone player, useful when Claude is not running:
  *   node src/viewer/main.ts [--dir <workspace>] [--port 7430] [--open]
  */
+import { setSampleSource } from "../core/samples.ts";
 import { defaultWorkspaceDir, Workspace } from "../core/store.ts";
 import { openBrowser, startPlayer } from "./server.ts";
 
@@ -13,6 +14,7 @@ const arg = (flag: string) => {
 };
 
 const ws = new Workspace(arg("--dir") ?? process.env.TONEQUILL_DIR ?? defaultWorkspaceDir(process.cwd()));
+setSampleSource(ws.sampleSource());
 const port = Number(arg("--port") ?? process.env.TONEQUILL_PORT) || 7430;
 const player = await startPlayer(ws, { port });
 
