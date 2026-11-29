@@ -17,7 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import { newSongDoc, noteSpans, parseSongSpec, resolveSong } from "../src/core/song.ts";
 import { SONG_PRESETS } from "../src/core/songpresets.ts";
-import { buildSongReport, harmonyText } from "../src/core/songreport.ts";
+import { buildSongReport, harmonyText, songHeadline } from "../src/core/songreport.ts";
 import { renderSong, renderSongSpec } from "../src/core/songsynth.ts";
 import { inKey, noteName, parseKey } from "../src/core/theory.ts";
 import { Workspace } from "../src/core/store.ts";
@@ -422,6 +422,51 @@ test("workspace keeps songs and sounds apart", async () => {
   await ws.saveSong("music/theme", doc);
   assert.ok(await ws.undo("music/theme"));
   assert.equal((await ws.loadSong("music/theme")).spec.tempo, 120);
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("songs play workspace sounds: live links, root from the sound, rename follows", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "tonequill-test-"));
+  const ws = new Workspace(dir);
+  await ws.save("drums/kick", newDoc(structuredClone(RECIPES.kick)));
+  const pluck: SfxSpec = {
+    category: "ui",
+    layers: [{ name: "p", wave: "saw", freq: "A3", env: { attack: 0.002, decay: 0.3, sustain: 0, release: 0.05 } }],
+    master: { fx: [{ type: "lowpass", cutoff: 2000 }] },
+  };
+  await ws.save("synth/pluck", newDoc(pluck));
+  const spec = tinySong({
+    instruments: { lead: { sound: "synth/pluck" }, drums: { drums: { k: { sound: "drums/kick" }, h: { recipe: "hihat-closed", gain: -10 }, s: { recipe: "snare" } } } },
+  });
+  assert.throws(() => parseSongSpec(structuredClone(spec)), /instruments\.lead\.sound: no sound effect "synth\/pluck"/);
+  await ws.saveSong("music/theme", newSongDoc(spec, await ws.songSounds(spec)));
+
+  const doc = await ws.loadSong("music/theme");
+  assert.deepEqual([...doc.sounds.keys()].sort(), ["drums/kick", "synth/pluck"]);
+  const rep = buildSongReport(doc.spec, doc.sounds);
+  assert.equal(rep.song.instruments.lead.root, 57, "the sound's own note is the root");
+  assert.equal(rep.song.instruments.lead.fx[0]?.type, "lowpass", "master fx become channel fx");
+  assert.match(songHeadline("music/theme", doc.spec, rep.song), /lead \(sound synth\/pluck at A3\).*drums \(kit, k=drums\/kick\)/);
+  assert.deepEqual(rep.findings.filter((f) => f.level === "error"), []);
+  assert.deepEqual(await ws.songsUsing("drums/kick"), ["music/theme"]);
+
+  // Editing the kick changes the song.
+  const kick = await ws.load("drums/kick");
+  kick.spec = structuredClone(RECIPES.snare);
+  await ws.save("drums/kick", kick);
+  const after = await ws.loadSong("music/theme");
+  const a = rep.render.samples;
+  const b = buildSongReport(after.spec, after.sounds).render.samples;
+  assert.ok(a.some((v, i) => Math.abs(v - b[i]) > 1e-3), "the edited sound reaches the song");
+
+  // Renames follow; the song still loads.
+  await ws.rename("drums/kick", "drums/thump");
+  assert.deepEqual(await ws.moveSoundRefs("drums/kick", "drums/thump"), ["music/theme"]);
+  assert.equal((await ws.loadSong("music/theme")).spec.instruments.drums.drums?.k.sound, "drums/thump");
+
+  // A missing sound is named when the song is read.
+  await ws.remove("synth/pluck");
+  await assert.rejects(ws.loadSong("music/theme"), /no sound effect "synth\/pluck"/);
   await rm(dir, { recursive: true, force: true });
 });
 

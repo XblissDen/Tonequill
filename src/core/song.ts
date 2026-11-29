@@ -9,7 +9,7 @@
  */
 import { z } from "zod";
 import { KITS, MELODIC, type KitHit } from "./instruments.ts";
-import { isNote, noteToMidi } from "./notes.ts";
+import { freqToMidi, isNote, noteToMidi } from "./notes.ts";
 import { PRESETS } from "./presets.ts";
 import { RECIPES } from "./recipes.ts";
 import { formatZodError, parseSpec, resolveSfx, zFx, zLayer, zMaster, type Fx, type LayerSpec, type Sfx, type SfxSpec } from "./sfx.ts";
@@ -22,6 +22,7 @@ const KIT_KEY_RE = /^[a-z][a-z0-9]?$/;
 
 const zHit = z
   .object({
+    sound: z.string().optional().describe('A sound effect from the workspace, e.g. "drums/kick" (edits to it reach every song).'),
     recipe: z.string().optional().describe("A recipe from the guide, e.g. kick, snare, hihat-closed, cymbal, claves."),
     preset: z.string().optional().describe("An sfx preset, e.g. hit."),
     layers: z.array(zLayer).min(1).max(8).optional(),
@@ -33,9 +34,10 @@ const zHit = z
 export const zInstrument = z
   .object({
     preset: z.string().optional().describe("A built-in instrument or kit (guide topic music)."),
+    sound: z.string().optional().describe('A sound effect from the workspace played as a melodic instrument (designed at root), e.g. "synth/pluck".'),
     layers: z.array(zLayer).min(1).max(8).optional().describe("Custom melodic instrument: sfx layers designed at root."),
     drums: z.record(z.string(), zHit).optional().describe('Custom kit: key ("k", "s", "h"…) → hit.'),
-    root: z.string().optional().describe('Note the layers are designed at (default "C4").'),
+    root: z.string().optional().describe('Note the layers are designed at (default "C4"; for a sound, its first fixed freq).'),
     transpose: z.number().int().min(-48).max(48).optional().describe("Semitones added to every note (12 = an octave up)."),
     fx: z.array(zFx).max(8).optional().describe("Effects on this instrument's channel (replace the preset's)."),
     gain: z.number().min(-48).max(24).optional().describe("Channel level in dB."),
@@ -165,7 +167,45 @@ function resolveFxList(fx: unknown[] | undefined, seed: number, path: string): F
   }
 }
 
-function hitSpec(hit: KitHit, path: string): SfxSpec {
+/** Workspace sound effects a song uses, by name (loaded by the caller: song files stay pure data). */
+export type SoundLibrary = ReadonlyMap<string, SfxSpec>;
+
+function soundSpec(name: string, sounds: SoundLibrary | undefined, path: string): SfxSpec {
+  const s = sounds?.get(name);
+  if (!s) fail(path, `no sound effect "${name}" in the workspace (list_sounds shows what exists).`);
+  return structuredClone(s);
+}
+
+/** Names of the workspace sounds a (possibly unvalidated) song spec refers to. */
+export function songSoundRefs(spec: unknown): string[] {
+  const out = new Set<string>();
+  const insts = (spec as { instruments?: Record<string, unknown> } | null)?.instruments;
+  if (!insts || typeof insts !== "object") return [];
+  for (const inst of Object.values(insts)) {
+    if (!inst || typeof inst !== "object") continue;
+    const i = inst as { sound?: unknown; drums?: Record<string, { sound?: unknown }> };
+    if (typeof i.sound === "string") out.add(i.sound);
+    if (i.drums && typeof i.drums === "object") for (const h of Object.values(i.drums)) if (h && typeof h.sound === "string") out.add(h.sound);
+  }
+  return [...out];
+}
+
+/** The note a workspace sound is pitched at: its first layer with a fixed note or frequency (C4 if none). */
+function soundRoot(spec: SfxSpec): number {
+  for (const l of spec.layers) {
+    const f = (l as { freq?: unknown }).freq;
+    if (typeof f === "string" && isNote(f)) return noteToMidi(f);
+    if (typeof f === "number" && f >= 20 && f <= 8000) return Math.round(freqToMidi(f));
+  }
+  return 60;
+}
+
+function hitSpec(hit: KitHit, path: string, sounds?: SoundLibrary): SfxSpec {
+  if (hit.sound) {
+    // A hit is a one-shot: a looping ambience plays one natural pass.
+    const { loop: _, ...spec } = soundSpec(hit.sound, sounds, path);
+    return spec;
+  }
   if (hit.recipe) {
     const r = RECIPES[hit.recipe];
     if (!r) fail(path, `no recipe "${hit.recipe}". Recipes: ${Object.keys(RECIPES).join(", ")}.`);
@@ -176,23 +216,24 @@ function hitSpec(hit: KitHit, path: string): SfxSpec {
     if (!p) fail(path, `no sfx preset "${hit.preset}".`);
     return structuredClone(p);
   }
-  if (!hit.layers) fail(path, "give recipe, preset or layers.");
+  if (!hit.layers) fail(path, "give sound, recipe, preset or layers.");
   return { category: "hit", layers: hit.layers, ...(hit.master ? { master: hit.master } : {}) };
 }
 
-function resolveInstrument(name: string, raw: InstrumentSpec, seed: number): Instrument {
+function resolveInstrument(name: string, raw: InstrumentSpec, seed: number, sounds?: SoundLibrary): Instrument {
   const path = `instruments.${name}`;
   if (!NAME_RE.test(name)) fail(path, "instrument names are letters, digits, - and _ (start with a letter).");
-  const given = [raw.preset, raw.layers, raw.drums].filter((x) => x !== undefined).length;
-  if (given !== 1) fail(path, "give exactly one of preset, layers or drums.");
+  const given = [raw.preset, raw.layers, raw.drums, raw.sound].filter((x) => x !== undefined).length;
+  if (given !== 1) fail(path, "give exactly one of preset, layers, drums or sound.");
+  const fromSound = raw.sound ? soundSpec(raw.sound, sounds, `${path}.sound`) : undefined;
   const melodic = raw.preset ? MELODIC[raw.preset] : undefined;
   const kitPreset = raw.preset ? KITS[raw.preset] : undefined;
   if (raw.preset && !melodic && !kitPreset) {
     fail(path, `no instrument preset "${raw.preset}". Melodic: ${Object.keys(MELODIC).join(", ")}. Kits: ${Object.keys(KITS).join(", ")}.`);
   }
-  const root = raw.root ? (isNote(raw.root) ? noteToMidi(raw.root) : fail(`${path}.root`, `"${raw.root}" is not a note`)) : 60;
+  const root = raw.root ? (isNote(raw.root) ? noteToMidi(raw.root) : fail(`${path}.root`, `"${raw.root}" is not a note`)) : fromSound ? soundRoot(fromSound) : 60;
   const transpose = raw.transpose ?? 0;
-  const fxRaw = raw.fx ?? melodic?.fx ?? kitPreset?.fx;
+  const fxRaw = raw.fx ?? melodic?.fx ?? kitPreset?.fx ?? fromSound?.master?.fx;
   const fx = resolveFxList(fxRaw, seed, `${path}.fx`);
   const gain = raw.gain ?? melodic?.gain ?? kitPreset?.gain ?? 0;
 
@@ -201,7 +242,7 @@ function resolveInstrument(name: string, raw: InstrumentSpec, seed: number): Ins
     const kit: Instrument["kit"] = {};
     for (const [key, hit] of Object.entries(drums)) {
       if (!KIT_KEY_RE.test(key)) fail(`${path}.drums`, `kit key "${key}" must be a lowercase letter, optionally followed by one letter or digit ("k", "s", "h2").`);
-      const spec = hitSpec(hit, `${path}.drums.${key}`);
+      const spec = hitSpec(hit, `${path}.drums.${key}`, sounds);
       try {
         parseSpec(spec);
       } catch (e) {
@@ -209,12 +250,13 @@ function resolveInstrument(name: string, raw: InstrumentSpec, seed: number): Ins
       }
       kit[key] = { spec, gain: hit.gain ?? 0 };
     }
-    return { name, kind: "drums", kit, root, transpose, fx, gain, pan: raw.pan ?? 0, poly: true, glide: null, arpRate: 30, random: hasRandom(drums) };
+    const random = Object.values(kit).some((h) => hasRandom(h.spec));
+    return { name, kind: "drums", kit, root, transpose, fx, gain, pan: raw.pan ?? 0, poly: true, glide: null, arpRate: 30, random };
   }
 
-  const layers = withPlaceholderLength((raw.layers ?? melodic!.layers) as LayerSpec[]);
+  const layers = withPlaceholderLength((raw.layers ?? fromSound?.layers ?? melodic!.layers) as LayerSpec[]);
   const random = hasRandom(layers);
-  const spec: SfxSpec = { seed, variations: random ? 8 : 1, layers };
+  const spec: SfxSpec = { seed: fromSound?.seed ?? seed, variations: random ? 8 : 1, layers };
   try {
     parseSpec(spec);
   } catch (e) {
@@ -305,14 +347,14 @@ function lineBars(line: string | string[], barSteps: number, beats: number, step
   return bars;
 }
 
-export function parseSongSpec(input: unknown): SongSpec {
+export function parseSongSpec(input: unknown, sounds?: SoundLibrary): SongSpec {
   const r = zSongSpec.safeParse(input);
   if (!r.success) throw new Error(`Invalid song spec:\n${formatZodError(r.error)}`);
-  resolveSong(r.data);
+  resolveSong(r.data, sounds);
   return r.data;
 }
 
-export function resolveSong(spec: SongSpec): Song {
+export function resolveSong(spec: SongSpec, sounds?: SoundLibrary): Song {
   const beats = spec.beats ?? 4;
   const steps = spec.steps ?? 4;
   const barSteps = beats * steps;
@@ -331,7 +373,7 @@ export function resolveSong(spec: SongSpec): Song {
   if (!names.length) fail("instruments", "add at least one instrument.");
   if (names.length > 12) fail("instruments", "at most 12 instruments.");
   const instruments: Record<string, Instrument> = {};
-  for (const n of names) instruments[n] = resolveInstrument(n, spec.instruments[n], seed);
+  for (const n of names) instruments[n] = resolveInstrument(n, spec.instruments[n], seed, sounds);
 
   // Parse every pattern once: channel → bars of tokens.
   const parsed = new Map<string, { bars: number; lines: Map<string, Token[][]> }>();
@@ -484,21 +526,23 @@ const zSongFile = z
 
 export interface SongDoc {
   spec: SongSpec;
+  /** The workspace sounds the song refers to, as loaded with it. */
+  sounds: SoundLibrary;
   created: string;
   updated: string;
 }
 
-export function newSongDoc(spec: unknown): SongDoc {
+export function newSongDoc(spec: unknown, sounds: SoundLibrary = new Map()): SongDoc {
   const now = new Date().toISOString();
-  return { spec: parseSongSpec(spec), created: now, updated: now };
+  return { spec: parseSongSpec(spec, sounds), sounds, created: now, updated: now };
 }
 
-export function songDocFromJSON(json: unknown): SongDoc {
+export function songDocFromJSON(json: unknown, sounds: SoundLibrary = new Map()): SongDoc {
   const r = zSongFile.safeParse(json);
   if (!r.success) throw new Error(formatZodError(r.error));
   const { tonequill: _v, kind: _k, created, updated, ...spec } = r.data;
   const now = new Date().toISOString();
-  return { spec: parseSongSpec(spec), created: created ?? now, updated: updated ?? now };
+  return { spec: parseSongSpec(spec, sounds), sounds, created: created ?? now, updated: updated ?? now };
 }
 
 export function songDocToJSON(doc: SongDoc): Record<string, unknown> {

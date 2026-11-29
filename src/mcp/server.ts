@@ -17,7 +17,7 @@ import { findingsText } from "../core/audit.ts";
 import { applyLayerOp, setPath, type LayerOp } from "../core/edit.ts";
 import { buildExport, buildSongExport, EXPORT_FORMATS, findGodotResDir, PLAYBACK_MODES, writeExport } from "../core/export.ts";
 import { KITS, MELODIC } from "../core/instruments.ts";
-import { newSongDoc, parseSongSpec, resolveSong, type SongDoc, type SongSpec } from "../core/song.ts";
+import { newSongDoc, parseSongSpec, resolveSong, type SongDoc, type SongSpec, type SoundLibrary } from "../core/song.ts";
 import { SONG_PRESET_NAMES, SONG_PRESETS } from "../core/songpresets.ts";
 import { buildSongReport, songHeadline, songSummaryText } from "../core/songreport.ts";
 import { renderSong } from "../core/songsynth.ts";
@@ -104,23 +104,25 @@ async function commit(name: string, doc: SfxDoc, preview: boolean | undefined, v
   const report = buildReport(doc.spec);
   await ws.save(name, doc);
   await ws.setFocus(name);
-  const text = `${verb} ${summaryText(name, doc.spec, report)}`;
+  const users = await ws.songsUsing(name);
+  const used = users.length ? `\nUsed by songs: ${users.join(", ")} (they play this version now).` : "";
+  const text = `${verb} ${summaryText(name, doc.spec, report)}${used}`;
   return ok(text, preview ? [imageContent(previewImage(name, doc.spec))] : []);
 }
 
-function songImage(name: string, spec: SongSpec, fromBar?: number, toBar?: number): Buffer {
-  const song = resolveSong(spec);
+function songImage(name: string, spec: SongSpec, sounds: SoundLibrary, fromBar?: number, toBar?: number): Buffer {
+  const song = resolveSong(spec, sounds);
   const r = renderSong(song);
   const title = `${name.toUpperCase()} · ${song.tempo} BPM · ${song.key?.name.toUpperCase() ?? "NO KEY"} · ${song.bars} BARS`;
   return renderPianoRoll(song, { title, samples: r.samples, sampleRate: r.sampleRate, fromBar, toBar });
 }
 
 async function commitSong(name: string, doc: SongDoc, preview: boolean | undefined, verb: string): Promise<CallToolResult> {
-  const rep = buildSongReport(doc.spec);
+  const rep = buildSongReport(doc.spec, doc.sounds);
   await ws.saveSong(name, doc);
   await ws.setFocus(name);
   const text = `${verb} ${songSummaryText(name, doc.spec, rep.song, rep.render, rep.findings)}`;
-  return ok(text, preview ? [imageContent(songImage(name, doc.spec))] : []);
+  return ok(text, preview ? [imageContent(songImage(name, doc.spec, doc.sounds))] : []);
 }
 
 // ---------- schemas ----------
@@ -328,7 +330,7 @@ server.registerTool(
       if (!spec) throw new Error(`Give a preset (${SONG_PRESET_NAMES.join(", ")}) or a spec.`);
       return ws.withLock(name, async () => {
         if (!a.overwrite && (await ws.exists(name))) throw new Error(`"${name}" already exists. Use edit_song, another name, or overwrite: true.`);
-        return commitSong(name, newSongDoc(spec), a.preview, "Created");
+        return commitSong(name, newSongDoc(spec, await ws.songSounds(spec)), a.preview, "Created");
       });
     }),
 );
@@ -345,7 +347,7 @@ server.registerTool(
     run(async () => {
       const name = validateName(a.name);
       const doc = await ws.loadSong(name);
-      return ok(`${songHeadline(name, doc.spec, resolveSong(doc.spec))}\n${stringifySpec(doc.spec)}`);
+      return ok(`${songHeadline(name, doc.spec, resolveSong(doc.spec, doc.sounds))}\n${stringifySpec(doc.spec)}`);
     }),
 );
 
@@ -370,7 +372,8 @@ server.registerTool(
         const doc = await ws.loadSong(name);
         const spec = (a.spec ? structuredClone(a.spec) : structuredClone(doc.spec)) as SongSpec;
         for (const s of a.set ?? []) setPath(spec as unknown as SfxSpec, s.path, s.value === undefined ? null : s.value);
-        doc.spec = parseSongSpec(spec);
+        doc.sounds = await ws.songSounds(spec);
+        doc.spec = parseSongSpec(spec, doc.sounds);
         return commitSong(name, doc, a.preview, "Saved");
       });
     }),
@@ -400,8 +403,8 @@ server.registerTool(
       if (ws.kindOf(name) === "song") {
         const sdoc = await ws.loadSong(name);
         await ws.setFocus(name);
-        const rep = buildSongReport(sdoc.spec);
-        return ok(songSummaryText(name, sdoc.spec, rep.song, rep.render, rep.findings), [imageContent(songImage(name, sdoc.spec, a.fromBar, a.toBar))]);
+        const rep = buildSongReport(sdoc.spec, sdoc.sounds);
+        return ok(songSummaryText(name, sdoc.spec, rep.song, rep.render, rep.findings), [imageContent(songImage(name, sdoc.spec, sdoc.sounds, a.fromBar, a.toBar))]);
       }
       const doc = await ws.load(name);
       await ws.setFocus(name);
@@ -439,7 +442,7 @@ server.registerTool(
       const name = validateName(a.name);
       if (ws.kindOf(name) === "song") {
         const sdoc = await ws.loadSong(name);
-        const rep = buildSongReport(sdoc.spec);
+        const rep = buildSongReport(sdoc.spec, sdoc.sounds);
         return ok(`${songHeadline(name, sdoc.spec, rep.song)}\n${findingsText(rep.findings)}`);
       }
       const doc = await ws.load(name);
@@ -497,7 +500,7 @@ server.registerTool(
       if (ws.kindOf(name) === "song") {
         if (a.format !== "wav" && a.format !== "midi") throw new Error('Songs export as "wav" or "midi".');
         const sdoc = await ws.loadSong(name);
-        const paths = await writeExport(buildSongExport(sdoc.spec, name, { format: a.format, sampleRate: a.sampleRate, bitDepth: a.bitDepth }), outDir);
+        const paths = await writeExport(buildSongExport(sdoc.spec, name, { format: a.format, sampleRate: a.sampleRate, bitDepth: a.bitDepth, sounds: sdoc.sounds }), outDir);
         return ok(`Exported:\n${paths.map((p) => `- ${p}`).join("\n")}`);
       }
       if (a.format === "midi") throw new Error('"midi" is for songs.');
@@ -538,20 +541,28 @@ server.registerTool(
         case "duplicate": {
           const to = validateName(a.to ?? "");
           if (await ws.exists(to)) throw new Error(`"${to}" already exists.`);
-          if (ws.kindOf(name) === "song") await ws.saveSong(to, newSongDoc((await ws.loadSong(name)).spec));
+          if (ws.kindOf(name) === "song") {
+            const sdoc = await ws.loadSong(name);
+            await ws.saveSong(to, newSongDoc(sdoc.spec, sdoc.sounds));
+          }
           else await ws.save(to, newDoc((await ws.load(name)).spec));
           await ws.setFocus(to);
           return ok(`Duplicated "${name}" as "${to}".`);
         }
         case "rename": {
           const to = validateName(a.to ?? "");
+          const isSfx = ws.kindOf(name) === "sfx";
           await ws.withLock(name, () => ws.rename(name, to));
+          const moved = isSfx ? await ws.moveSoundRefs(name, to) : [];
           await ws.setFocus(to);
-          return ok(`Renamed "${name}" to "${to}".`);
+          return ok(`Renamed "${name}" to "${to}".${moved.length ? ` Songs now pointing at it: ${moved.join(", ")}.` : ""}`);
         }
         case "delete": {
+          const users = ws.kindOf(name) === "sfx" ? await ws.songsUsing(name) : [];
           const dest = await ws.withLock(name, () => ws.remove(name));
-          return ok(`Deleted "${name}" (moved to ${dest}).`);
+          const warn = users.length ? `
+Warning: songs ${users.join(", ")} use it and will not render until it is restored or they stop using it.` : "";
+          return ok(`Deleted "${name}" (moved to ${dest}).${warn}`);
         }
         case "undo": {
           const done = await ws.withLock(name, () => ws.undo(name));

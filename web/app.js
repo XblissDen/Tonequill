@@ -443,8 +443,9 @@ function connect() {
   es.addEventListener("change", async (e) => {
     const { name } = JSON.parse(e.data);
     await loadList();
-    if (name === state.current) {
-      await loadSound(name, { keepState: true });
+    // A song also re-renders when a sound effect it uses changes.
+    if (name === state.current || state.info?.sounds?.includes(name)) {
+      await loadSound(state.current, { keepState: true });
       if ($("autoplay").checked) play(state.variation);
     }
   });

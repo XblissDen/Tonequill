@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { PRESET_NAMES } from "../src/core/presets.ts";
+import { RECIPES } from "../src/core/recipes.ts";
 import { SONG_PRESET_NAMES } from "../src/core/songpresets.ts";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
@@ -52,7 +53,7 @@ async function call(name: string, args: Record<string, unknown>, expectError = f
   return text;
 }
 
-const SCRATCH = ["smoke/coin", "smoke/zap", "smoke/zap2", "smoke/zap-renamed", "smoke/steps", "smoke/theme", "smoke/theme2"];
+const SCRATCH = ["smoke/coin", "smoke/zap", "smoke/zap2", "smoke/zap-renamed", "smoke/steps", "smoke/theme", "smoke/theme2", "smoke/kick", "smoke/kick2", "smoke/groove"];
 for (const n of SCRATCH) await client.callTool({ name: "manage_sound", arguments: { action: "delete", name: n } });
 
 const tools = (await client.listTools()).tools.map((t) => t.name);
@@ -168,6 +169,32 @@ assert.match(t, /smoke\/theme2: song, 140 BPM, loops/);
 await call("manage_sound", { action: "delete", name: "smoke/theme2" });
 t = await call("play", { name: "smoke/theme" });
 assert.match(t, /disabled/);
+
+// ---- songs that play workspace sounds ----
+await call("create_sfx", { name: "smoke/kick", spec: RECIPES.kick }, false, true);
+t = await call("create_song", {
+  name: "smoke/groove",
+  spec: {
+    tempo: 100,
+    key: "A minor",
+    instruments: { bass: { preset: "synth-bass" }, drums: { drums: { k: { sound: "smoke/kick" }, h: { recipe: "hihat-closed", gain: -11 } } } },
+    patterns: { A: { bass: ["A2 - . A2 . . A2 - E2 - . E2 . . G2 -"], drums: ["k . h . k . h . k . h . k . h h"] } },
+    sequence: ["A", "A"],
+  },
+});
+const has = (text: string, part: string) => assert.ok(text.includes(part), `expected "${part}" in:\n${text}`);
+has(t, "drums (kit, k=smoke/kick)");
+t = await call("edit_sfx", { name: "smoke/kick", set: [{ path: "master.pitch", value: -3 }] });
+has(t, "Used by songs: smoke/groove");
+t = await call("manage_sound", { action: "rename", name: "smoke/kick", to: "smoke/kick2" });
+has(t, "Songs now pointing at it: smoke/groove");
+t = await call("get_song", { name: "smoke/groove" });
+has(t, '"sound": "smoke/kick2"');
+t = await call("manage_sound", { action: "delete", name: "smoke/kick2" });
+has(t, "songs smoke/groove use it");
+t = await call("render_preview", { name: "smoke/groove" }, true);
+has(t, 'no sound effect "smoke/kick2"');
+await call("manage_sound", { action: "delete", name: "smoke/groove" }, false, true);
 
 for (const p of SONG_PRESET_NAMES) await call("create_song", { name: `songs/${p}`, preset: p, overwrite: true }, false, true);
 for (const p of PRESET_NAMES) await call("create_sfx", { name: `presets/${p}`, preset: p, overwrite: true }, false, true);

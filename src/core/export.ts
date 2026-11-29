@@ -3,7 +3,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { songToMidi } from "./midi.ts";
 import type { SfxSpec } from "./sfx.ts";
-import { resolveSong, type SongSpec } from "./song.ts";
+import { resolveSong, type SongSpec, type SoundLibrary } from "./song.ts";
 import { renderSong } from "./songsynth.ts";
 import { renderSpec } from "./synth.ts";
 import { encodeWav, type BitDepth } from "./wav.ts";
@@ -85,8 +85,12 @@ export const SONG_EXPORT_FORMATS = ["wav", "midi"] as const;
 export type SongExportFormat = (typeof SONG_EXPORT_FORMATS)[number];
 
 /** A song as one WAV (loop points from the loop start to the end) or a MIDI file. */
-export function buildSongExport(spec: SongSpec, name: string, o: { format: SongExportFormat; sampleRate?: number; bitDepth?: BitDepth }): ExportFile[] {
-  const song = resolveSong(spec);
+export function buildSongExport(
+  spec: SongSpec,
+  name: string,
+  o: { format: SongExportFormat; sampleRate?: number; bitDepth?: BitDepth; sounds?: SoundLibrary },
+): ExportFile[] {
+  const song = resolveSong(spec, o.sounds);
   if (o.format === "midi") return [{ path: `${name}.mid`, data: songToMidi(song), mime: "audio/midi" }];
   const r = renderSong(song, { sampleRate: o.sampleRate });
   const loop = r.loopStart !== null;

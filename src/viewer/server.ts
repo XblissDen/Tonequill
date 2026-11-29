@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { watch, promises as fs, type FSWatcher } from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -146,6 +147,13 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
   }, 25000);
   heartbeat.unref();
 
+  /** A song's render stamp: its own save time plus the content of the sounds it uses. */
+  const songStamp = (doc: SongDoc): string => {
+    if (!doc.sounds.size) return doc.updated;
+    const h = createHash("sha1").update(JSON.stringify([...doc.sounds].sort(([a], [b]) => a.localeCompare(b)))).digest("hex").slice(0, 10);
+    return `${doc.updated}~${h}`;
+  };
+
   const loadDoc = async (name: string): Promise<{ doc: SfxDoc; stamp: string }> => {
     const doc = await ws.load(name);
     return { doc, stamp: doc.updated };
@@ -185,14 +193,19 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
         } catch (e) {
           return sendJSON(res, 200, { name, kind: "song", raw, error: (e as Error).message });
         }
-        const rep = buildSongReport(doc.spec);
+        const rep = buildSongReport(doc.spec, doc.sounds);
         const { song, render: r } = rep;
         const names = Object.keys(song.instruments);
+        const source = (n: string) => {
+          const i = doc.spec.instruments[n];
+          return i.preset ?? i.sound ?? (song.instruments[n].kind === "drums" ? "kit" : "custom");
+        };
         return sendJSON(res, 200, {
           name,
           kind: "song",
           raw,
-          updated: doc.updated,
+          updated: songStamp(doc),
+          sounds: [...doc.sounds.keys()],
           category: "music",
           notes: doc.spec.notes ?? "",
           variations: 1,
@@ -202,7 +215,7 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
           key: song.key?.name ?? null,
           bars: song.bars,
           harmony: harmonyText(song),
-          layers: names.map((n) => ({ name: n, wave: doc.spec.instruments[n].preset ?? (song.instruments[n].kind === "drums" ? "kit" : "custom"), muted: false })),
+          layers: names.map((n) => ({ name: n, wave: source(n), muted: false })),
           target: song.master.level,
           renders: [
             {
@@ -262,10 +275,10 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
       if ((p === "/api/render.wav" || p === "/api/strip.png") && ws.kindOf(url.searchParams.get("name") ?? "") === "song") {
         const name = validateName(url.searchParams.get("name") ?? "");
         const doc = await ws.loadSong(name);
-        const song = resolveSong(doc.spec);
+        const song = resolveSong(doc.spec, doc.sounds);
         const names = Object.keys(song.instruments);
         const mute = parseMute(url.searchParams.get("mute")).map((i) => names[i]).filter(Boolean);
-        const key = `${p}|${name}|${doc.updated}|${mute.join(",")}|${url.searchParams.get("w") ?? ""}`;
+        const key = `${p}|${name}|${songStamp(doc)}|${mute.join(",")}|${url.searchParams.get("w") ?? ""}`;
         const data = cached(key, () => {
           const r = renderSong(song, { mute });
           return p === "/api/render.wav"
@@ -323,7 +336,7 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
         const updated = await ws.withLock(name, async () => {
           let doc: SongDoc;
           try {
-            doc = newSongDoc(spec);
+            doc = newSongDoc(spec, await ws.songSounds(spec));
           } catch (e) {
             throw new HttpError(400, (e as Error).message);
           }
@@ -368,7 +381,7 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
       if (ws.kindOf(name) === "song") {
         if (!SONG_EXPORT_FORMATS.includes(body.format as SongExportFormat)) throw new HttpError(400, "Songs export as wav or midi");
         const doc = await ws.loadSong(name);
-        const paths = await writeExport(buildSongExport(doc.spec, name, { format: body.format as SongExportFormat }), ws.exportsDir);
+        const paths = await writeExport(buildSongExport(doc.spec, name, { format: body.format as SongExportFormat, sounds: doc.sounds }), ws.exportsDir);
         return sendJSON(res, 200, { paths: paths.map((x) => path.relative(ws.root, x).replace(/\\/g, "/")) });
       }
       if (!EXPORT_FORMATS.includes(body.format as ExportFormat)) throw new HttpError(400, "Unknown format");

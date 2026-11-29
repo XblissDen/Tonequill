@@ -14,6 +14,8 @@ export interface MelodicPreset {
 }
 
 export interface KitHit {
+  /** A sound effect from the workspace, by name. */
+  sound?: string;
   recipe?: string;
   preset?: string;
   layers?: LayerSpec[];

@@ -2,7 +2,7 @@
 import { db } from "./analysis.ts";
 import type { Finding } from "./audit.ts";
 import { detectChord, inKey, noteName, romanNumeral, type Chord } from "./theory.ts";
-import { noteSpans, resolveSong, type NoteEvent, type Song, type SongSpec } from "./song.ts";
+import { noteSpans, resolveSong, type NoteEvent, type Song, type SongSpec, type SoundLibrary } from "./song.ts";
 import { renderSong, type SongRendered } from "./songsynth.ts";
 
 /** Semitones an event's written notes are shifted by when they sound (instrument transpose + master pitch). */
@@ -93,13 +93,21 @@ export function panLabel(p: number): string {
   return v === 0 ? "C" : `${p < 0 ? "L" : "R"}${v}`;
 }
 
+function instrumentSource(i: SongSpec["instruments"][string], inst: Song["instruments"][string], song: Song): string {
+  if (i.preset) return i.preset;
+  if (i.sound) return `sound ${i.sound} at ${noteName(inst.root, song.key)}`;
+  if (!i.drums) return "custom";
+  const refs = Object.entries(i.drums).filter(([, h]) => h.sound).map(([k, h]) => `${k}=${h.sound}`);
+  return refs.length ? `kit, ${refs.join(" ")}` : "custom kit";
+}
+
 export function songHeadline(name: string, spec: SongSpec, song: Song): string {
   const loop =
     song.loopBar === null ? "no loop" : song.loopBar === 0 ? "loops from bar 1" : `intro ${song.loopBar} bar(s), loops from bar ${song.loopBar + 1}`;
   const insts = Object.entries(spec.instruments)
     .map(([n, i]) => {
       const pan = song.stereo && song.instruments[n].pan ? `, ${panLabel(song.instruments[n].pan)}` : "";
-      return `${n} (${i.preset ?? (i.drums ? "custom kit" : "custom")}${pan})`;
+      return `${n} (${instrumentSource(i, song.instruments[n], song)}${pan})`;
     })
     .join(", ");
   return `"${name}" · song · ${song.tempo} BPM · ${song.beats}/4 in ${STEP_NAMES[song.steps] ?? `${song.steps} steps/beat`}${song.swing ? ` · swing ${song.swing}` : ""}${song.stereo ? "" : " · mono"} · ${song.key?.name ?? "no key"} · ${song.bars} bars (${clock(song.duration)}) · ${loop} · instruments: ${insts}`;
@@ -235,8 +243,8 @@ export interface SongReport {
   findings: Finding[];
 }
 
-export function buildSongReport(spec: SongSpec): SongReport {
-  const song = resolveSong(spec);
+export function buildSongReport(spec: SongSpec, sounds?: SoundLibrary): SongReport {
+  const song = resolveSong(spec, sounds);
   const render = renderSong(song);
   return { song, render, findings: songAudit(spec, song, render) };
 }

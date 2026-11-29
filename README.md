@@ -29,7 +29,7 @@ Sounds that repeat get **variations**. Put `{"rand": [min, max]}` or `{"pick": [
 
 ### Music
 
-Songs are tracker-style: instruments (built-in chip, synth and keys presets, or your own sfx layers), patterns written as rows of steps (`"A4 - - - C5 - E5 -"`, chords as `"C4+E4+G4"`, fast chip arpeggios as `"C4,E4,G4"`, glides as `"~E4"`, drums as `"k . h . s . h ."`), and a sequence. A key works like Dotquill's palette lock: notes outside it are flagged with their bar and step. Songs are stereo (pan per instrument, wide reverb, ping-pong echoes; or mono on request), loop seamlessly with an optional intro that plays once, and export as WAV with loop points or as MIDI. Demos: an 8-bit overworld theme, a calm village, a dark dungeon and a victory jingle.
+Songs are tracker-style: instruments (built-in chip, synth and keys presets, your own sfx layers, or sound effects from the workspace: `{"sound": "drums/kick"}`, linked live, so editing the sound changes every song that uses it), patterns written as rows of steps (`"A4 - - - C5 - E5 -"`, chords as `"C4+E4+G4"`, fast chip arpeggios as `"C4,E4,G4"`, glides as `"~E4"`, drums as `"k . h . s . h ."`), and a sequence. A key works like Dotquill's palette lock: notes outside it are flagged with their bar and step. Songs are stereo (pan per instrument, wide reverb, ping-pong echoes; or mono on request), loop seamlessly with an optional intro that plays once, and export as WAV with loop points or as MIDI. Demos: an 8-bit overworld theme, a calm village, a dark dungeon and a victory jingle.
 
 ![Piano roll as Claude sees it: the dungeon demo with pad chords, a bell melody, bass, drum lanes, sections, the loop start and the mix waveform](docs/song.png)
 

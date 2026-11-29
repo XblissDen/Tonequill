@@ -1,7 +1,7 @@
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
-import { docFromJSON, docToJSON, stringifySpec, type SfxDoc } from "./sfx.ts";
-import { songDocFromJSON, songDocToJSON, type SongDoc } from "./song.ts";
+import { docFromJSON, docToJSON, stringifySpec, type SfxDoc, type SfxSpec } from "./sfx.ts";
+import { songDocFromJSON, songDocToJSON, songSoundRefs, type SongDoc } from "./song.ts";
 
 export type Kind = "sfx" | "song";
 export const EXTS: Record<Kind, string> = { sfx: ".sfx.json", song: ".song.json" };
@@ -27,6 +27,15 @@ export function validateName(name: string): string {
     throw new Error(`Invalid name "${name}". Use letters, digits, "-" and "_", optionally in folders like "ui/click".`);
   }
   return n;
+}
+
+/** Whether a name as written in a song refers to the (validated) workspace name. */
+function sameName(written: string, name: string): boolean {
+  try {
+    return validateName(written) === name;
+  } catch {
+    return false;
+  }
 }
 
 /** The kind of a workspace file name, or null for other files. */
@@ -87,12 +96,6 @@ export function serializeDoc(doc: SfxDoc): string {
 
 export function serializeSong(doc: SongDoc): string {
   return stringifySpec(songDocToJSON(doc)) + "\n";
-}
-
-function validateContent(kind: Kind, text: string): void {
-  const json = JSON.parse(text);
-  if (kind === "song") songDocFromJSON(json);
-  else docFromJSON(json);
 }
 
 /**
@@ -185,11 +188,59 @@ export class Workspace {
     }
   }
 
+  /**
+   * The workspace sound effects a song spec (or song file) refers to. Missing or unreadable ones are
+   * left out, so the song's own validation names them.
+   */
+  async songSounds(spec: unknown): Promise<Map<string, SfxSpec>> {
+    const out = new Map<string, SfxSpec>();
+    for (const ref of songSoundRefs(spec)) {
+      try {
+        if (this.kindOf(ref) === "sfx") out.set(ref, (await this.load(ref)).spec);
+      } catch {
+        // Reported by the song: "no sound effect ... in the workspace".
+      }
+    }
+    return out;
+  }
+
+  /** Songs that use a sound effect (for rename/delete warnings and live updates). */
+  async songsUsing(sound: string): Promise<string[]> {
+    const target = validateName(sound);
+    const out: string[] = [];
+    for (const item of await this.list()) {
+      if (item.kind !== "song") continue;
+      try {
+        if (songSoundRefs(await this.parse(item.name, "song")).some((r) => sameName(r, target))) out.push(item.name);
+      } catch {
+        // Unreadable songs use nothing.
+      }
+    }
+    return out;
+  }
+
+  /** Points every song that uses sound `from` at `to` (after a rename). Returns the songs changed. */
+  async moveSoundRefs(from: string, to: string): Promise<string[]> {
+    const changed: string[] = [];
+    for (const song of await this.songsUsing(from)) {
+      const json = (await this.parse(song, "song")) as { instruments: Record<string, { sound?: string; drums?: Record<string, { sound?: string }> }>; updated?: string };
+      for (const inst of Object.values(json.instruments)) {
+        if (inst.sound && sameName(inst.sound, from)) inst.sound = to;
+        for (const hit of Object.values(inst.drums ?? {})) if (hit.sound && sameName(hit.sound, from)) hit.sound = to;
+      }
+      json.updated = new Date().toISOString();
+      await this.write(song, "song", stringifySpec(json) + "\n", true);
+      changed.push(song);
+    }
+    return changed;
+  }
+
   async loadSong(name: string): Promise<SongDoc> {
     const kind = this.requireKind(name);
     if (kind !== "song") throw new Error(`"${validateName(name)}" is a sound effect; use get_sfx / edit_sfx.`);
     try {
-      return songDocFromJSON(await this.parse(name, "song"));
+      const json = await this.parse(name, "song");
+      return songDocFromJSON(json, await this.songSounds(json));
     } catch (e) {
       throw new Error(`Song "${validateName(name)}" is not readable:\n${(e as Error).message}`);
     }
@@ -244,7 +295,9 @@ export class Workspace {
     const kind = kindOfFile(last)!;
     const snap = path.join(dir, last);
     const content = await fs.readFile(snap);
-    validateContent(kind, content.toString("utf8"));
+    const json = JSON.parse(content.toString("utf8"));
+    if (kind === "song") songDocFromJSON(json, await this.songSounds(json));
+    else docFromJSON(json);
     await fs.mkdir(path.dirname(this.file(name, kind)), { recursive: true });
     await atomicWrite(this.file(name, kind), content);
     await fs.rm(snap, { force: true });
