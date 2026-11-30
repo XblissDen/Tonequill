@@ -31,6 +31,7 @@ export const CATEGORIES = [
   "creature",
   "alert",
   "ambience",
+  "voice",
   "other",
 ] as const;
 export type Category = (typeof CATEGORIES)[number];
@@ -48,6 +49,7 @@ export const LOUDNESS_TARGET: Record<Category, number> = {
   creature: -16,
   alert: -16,
   ambience: -24,
+  voice: -20,
   other: -16,
 };
 
@@ -64,6 +66,7 @@ export const TYPICAL_LENGTH: Record<Category, number> = {
   creature: 2,
   alert: 2,
   ambience: 30,
+  voice: 0.25,
   other: 12,
 };
 
@@ -152,6 +155,15 @@ export const zFx = z.discriminatedUnion(
         mix: zNum.optional().describe("Wet level 0–1 (default 0.3)."),
         tone: zNum.optional().describe("Lowpass on the echoes in Hz (default 6000)."),
         pingpong: z.boolean().optional().describe("Stereo songs: echoes alternate left and right (default false)."),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("formant"),
+        vowel: zParam.describe('"a", "e", "i", "o" or "u" (or 0–4 along u, o, a, e, i); points morph: [[0, "a"], [0.15, "o"]] says "ao", [[0, "u"], [0.2, "a"]] "wa".'),
+        shift: zNum.optional().describe("Semitones to move the formants: +4…+12 small creature or child, −4…−12 big monster (default 0)."),
+        q: zNum.optional().describe("Resonance 0.5–4 (default 1); higher is more vocal and ringing."),
+        mix: zNum.optional().describe("0–1 (default 1)."),
       })
       .strict(),
     z
@@ -326,6 +338,14 @@ const specShape = {
     ),
   layers: z.array(zLayer).min(1).max(MAX_LAYERS),
   master: zMaster.optional(),
+  voice: z
+    .object({
+      rate: z.number().min(2).max(40).optional().describe("Characters per second when a line is spoken (default 15; 10 slow, 22 chatty)."),
+      variance: z.number().min(0).max(6).optional().describe("Semitones of pitch movement between letters and for intonation (default 1)."),
+    })
+    .strict()
+    .optional()
+    .describe("Dialogue blips (category voice): every variation is a syllable; a line of text plays one per letter (guide topic dialogue)."),
 };
 
 export const zSfxSpec = z.object(specShape).strict();
@@ -398,6 +418,7 @@ export function docToJSON(doc: SfxDoc): Record<string, unknown> {
   if (s.loop !== undefined && s.loop !== false) out.loop = s.loop;
   out.layers = s.layers;
   if (s.master && Object.keys(s.master).length) out.master = s.master;
+  if (s.voice) out.voice = s.voice;
   out.created = doc.created;
   out.updated = doc.updated;
   return out;
@@ -514,6 +535,7 @@ export type Fx =
   | { type: "drive"; amount: Param }
   | { type: "crush"; bits: number; rate: number }
   | { type: "comb"; freq: Param; feedback: number; mix: number }
+  | { type: "formant"; vowel: Param; shift: number; q: number; mix: number }
   | { type: "delay"; time: number; feedback: number; mix: number; tone: number; pingpong: boolean }
   | { type: "reverb"; size: number; damp: number; mix: number; predelay: number; width: number };
 
@@ -566,6 +588,14 @@ export interface Sfx {
 /** Most new targets per second a wander may have. */
 export const MAX_WANDER_RATE = 40;
 
+type ValueKind = "freq" | "plain" | "vowel";
+
+/**
+ * Vowels of the formant filter, in the order a morph goes through them: around the vowel triangle from
+ * back to front, so "wa" (u → a) passes o and "ya" (i → a) passes e, as a mouth does.
+ */
+export const VOWELS = ["u", "o", "a", "e", "i"] as const;
+
 class Resolver {
   readonly path: string[] = [];
   readonly seed: number;
@@ -591,7 +621,12 @@ class Resolver {
     return v;
   }
 
-  value(v: unknown, key: string | number, kind: "freq" | "plain", range: [number, number]): number {
+  value(v: unknown, key: string | number, kind: ValueKind, range: [number, number]): number {
+    if (kind === "vowel" && typeof v === "string") {
+      const i = VOWELS.indexOf(v.toLowerCase() as (typeof VOWELS)[number]);
+      if (i < 0) this.fail(`"${v}" is not a vowel (a, e, i, o, u)`, key);
+      return i;
+    }
     if (typeof v === "string") {
       if (kind !== "freq") this.fail(`expected a number, got "${v}"${isNote(v) ? " (note names are only allowed in freq)" : ""}`, key);
       if (!isNote(v)) this.fail(`"${v}" is not a note name (examples: "C4", "F#5", "Bb3")`, key);
@@ -600,7 +635,7 @@ class Resolver {
     return this.num(v, key, range);
   }
 
-  param(v: unknown, key: string, kind: "freq" | "plain", range: [number, number], fallback: number): Param {
+  param(v: unknown, key: string, kind: ValueKind, range: [number, number], fallback: number): Param {
     if (v === undefined) return fallback;
     if (typeof v === "object" && v !== null && !Array.isArray(v) && "wander" in v) return this.wander(v.wander, key, kind, range);
     if (!Array.isArray(v)) return this.value(v, key, kind, range);
@@ -619,7 +654,7 @@ class Resolver {
   }
 
   /** A smooth random curve between two limits, as breakpoints (log-spaced for frequencies). */
-  wander(raw: unknown, key: string, kind: "freq" | "plain", range: [number, number]): Point[] {
+  wander(raw: unknown, key: string, kind: ValueKind, range: [number, number]): Point[] {
     this.path.push(key, "wander");
     const w = raw as { range: unknown[]; rate: unknown };
     const lo = this.value(w.range[0], "range.0", kind, range);
@@ -687,6 +722,14 @@ class Resolver {
               mix: this.num(f.mix, "mix", [0, 1], 0.3),
               tone: this.num(f.tone, "tone", [200, 22000], 6000),
               pingpong: f.pingpong === true,
+            };
+          case "formant":
+            return {
+              type: "formant",
+              vowel: this.param(f.vowel, "vowel", "vowel", [0, 4], 0),
+              shift: this.num(f.shift, "shift", [-24, 24], 0),
+              q: this.num(f.q, "q", [0.25, 8], 1),
+              mix: this.num(f.mix, "mix", [0, 1], 1),
             };
           case "reverb":
             return {

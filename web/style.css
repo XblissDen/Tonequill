@@ -546,3 +546,15 @@ select {
 .diff .to {
   color: var(--accent);
 }
+
+.say {
+  margin-bottom: 12px;
+}
+.say #sayText {
+  flex: 1;
+  min-width: 200px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 5px 9px;
+}

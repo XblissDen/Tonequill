@@ -23,7 +23,9 @@ Claude can't hear the sounds it makes, so Tonequill gives it three substitutes, 
 
 Layers can also be **recordings**: `import_sample` copies WAV files or a whole sample pack into `samples/`, and a layer plays one (`{"sample": "steps/wood-01"}`), a different take per variation (`{"pick": [...]}`), a slice, reversed or looped, transposed by `pitch`, through the same envelopes, effects and level stage as synthesized layers.
 
-The built-in presets are starting points that Claude then shapes: coin, powerup, jump, laser, explosion, hit, hurt, footsteps (dirt/grass and wooden floor), whoosh, magic, alarm, a UI set (click, confirm, cancel, error), and seamless ambience loops (fire, rain, wind).
+**Voices.** A formant filter makes buzzy sources say vowels, and a voice (category `voice`) turns a line of dialogue into blips, one syllable per letter, with intonation for questions and exclamations: hear it with `play {text}`, and export `godot-voice` for a ready `say("Hello!")` in Godot.
+
+The built-in presets are starting points that Claude then shapes: coin, powerup, jump, laser, explosion, hit, hurt, footsteps (dirt/grass and wooden floor), whoosh, magic, alarm, a UI set (click, confirm, cancel, error), seamless ambience loops (fire, rain, wind) and four dialogue voices (chirpy, gruff, robot, beep).
 
 Sounds that repeat get **variations**. Put `{"rand": [min, max]}` or `{"pick": [...]}` on any value, set `"variations": 5`, and every variation rolls its own values. Rolls are stable, so editing one value does not reshuffle the rest.
 

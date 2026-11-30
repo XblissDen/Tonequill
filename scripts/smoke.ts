@@ -54,7 +54,7 @@ async function call(name: string, args: Record<string, unknown>, expectError = f
   return text;
 }
 
-const SCRATCH = ["smoke/coin", "smoke/zap", "smoke/zap2", "smoke/zap-renamed", "smoke/steps", "smoke/theme", "smoke/theme2", "smoke/kick", "smoke/kick2", "smoke/groove", "smoke/adaptive", "smoke/sampled"];
+const SCRATCH = ["smoke/coin", "smoke/zap", "smoke/zap2", "smoke/zap-renamed", "smoke/steps", "smoke/theme", "smoke/theme2", "smoke/kick", "smoke/kick2", "smoke/groove", "smoke/adaptive", "smoke/sampled", "smoke/npc"];
 for (const n of SCRATCH) await client.callTool({ name: "manage_sound", arguments: { action: "delete", name: n } });
 
 const tools = (await client.listTools()).tools.map((t) => t.name);
@@ -243,6 +243,19 @@ await call("manage_sound", { action: "delete", name: "smoke/groove" }, false, tr
   has(t, "- smoke/knock: 0.45 s, mono, 44100 Hz");
   await call("export", { name: "smoke/sampled", format: "wav" });
 }
+
+// ---- voices ----
+await call("guide", { topic: "dialogue" }, false, true);
+t = await call("create_sfx", { name: "smoke/npc", preset: "voice-chirpy", overwrite: true });
+has(t, "voice · 8 variations");
+t = await call("render_preview", { name: "smoke/npc", text: "Hello there! Are you new in town?" });
+has(t, "25 syllables in");
+has(t, "(18 characters/s)");
+t = await call("play", { name: "smoke/npc", text: "Hi!" });
+assert.match(t, /disabled/);
+await call("play", { name: "smoke/theme", text: "Hi!" }, true);
+t = await call("export", { name: "smoke/npc", format: "godot-voice" });
+has(t, "tonequill_voice.gd");
 
 // ---- adaptive music ----
 await call("guide", { topic: "adaptive" }, false, true);

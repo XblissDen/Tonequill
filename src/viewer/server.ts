@@ -10,6 +10,7 @@ import { renderStrip } from "../core/preview.ts";
 import { buildReport } from "../core/report.ts";
 import { docFromJSON, layerNames, newDoc, parseSpec, resolveSfx, type SfxDoc } from "../core/sfx.ts";
 import { specDiff } from "../core/edit.ts";
+import { renderLine } from "../core/speech.ts";
 import { MAIN_CLIP, newSongDoc, resolveSong, songDocFromJSON, type SongDoc } from "../core/song.ts";
 import { buildSongReport, harmonyText } from "../core/songreport.ts";
 import { renderClips, renderSong } from "../core/songsynth.ts";
@@ -286,6 +287,7 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
           raw,
           updated: withSamples(doc.updated, doc.spec),
           samples: sampleRefs(doc.spec),
+          voice: sfx.category === "voice" ? { rate: doc.spec.voice?.rate ?? 15, variance: doc.spec.voice?.variance ?? 1 } : null,
           category: sfx.category,
           notes: doc.spec.notes ?? "",
           variations: sfx.variations,
@@ -365,6 +367,20 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
             : renderStrip(r.samples, r.sampleRate, Number(url.searchParams.get("w")) || 900);
         });
         res.writeHead(200, { "Content-Type": p.endsWith(".wav") ? "audio/wav" : "image/png", "Cache-Control": "no-store" });
+        res.end(data);
+        return;
+      }
+      if (p === "/api/speech.wav") {
+        // A line of dialogue spoken with a voice sound.
+        const name = validateName(url.searchParams.get("name") ?? "");
+        const text = (url.searchParams.get("text") ?? "").slice(0, 400);
+        const rate = Number(url.searchParams.get("rate")) || undefined;
+        const { doc, stamp } = await loadDoc(name);
+        const data = cached(`speech|${name}|${stamp}|${rate ?? ""}|${text}`, () => {
+          const line = renderLine(doc.spec, text, { rate });
+          return encodeWav(line.samples, line.sampleRate, 16);
+        });
+        res.writeHead(200, { "Content-Type": "audio/wav", "Cache-Control": "no-store" });
         res.end(data);
         return;
       }

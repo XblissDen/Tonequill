@@ -219,6 +219,32 @@ function playMode(mode) {
   return play(state.variation);
 }
 
+// ---------- dialogue: a line spoken with a voice ----------
+
+async function say(text = $("sayText").value) {
+  if (!state.info?.voice || !text.trim()) return;
+  stopAll();
+  const q = new URLSearchParams({ name: state.current, text, t: state.info.updated });
+  if ($("sayRate").value) q.set("rate", $("sayRate").value);
+  try {
+    const buf = await fetch(`/api/speech.wav?${q}`)
+      .then((r) => {
+        if (!r.ok) throw new Error(`render failed (${r.status})`);
+        return r.arrayBuffer();
+      })
+      .then((d) => audio().decodeAudioData(d));
+    startBuffer(buf, { track: false });
+  } catch (e) {
+    toast(`Could not speak: ${e.message}`);
+  }
+}
+
+$("say").onclick = () => say();
+$("sayText").onkeydown = (e) => {
+  if (e.key === "Enter") say();
+};
+$("exportVoice").onclick = () => exportAs("godot-voice");
+
 // ---------- A/B: compare with an earlier version ----------
 
 const ab = {
@@ -708,6 +734,9 @@ function renderSound() {
   $("exportGodot").hidden = song;
   $("exportMidi").hidden = !song;
   $("exportAdaptive").hidden = !info.adaptive;
+  $("exportVoice").hidden = !info.voice;
+  $("sayRow").hidden = !info.voice;
+  if (info.voice && !$("sayRate").matches(":focus")) $("sayRate").placeholder = String(info.voice.rate);
   renderAdaptive();
 
   const vars = $("vars");
@@ -889,7 +918,10 @@ function connect() {
       if (fresh) {
         if (!ctx || ctx.state !== "running") toast(`Claude sent "${focus.name}". Click anywhere to enable sound, then press Space.`);
         else if ((focus.play.clip || focus.play.intensity) && state.info?.adaptive) adPlay(focus.play.clip || "main", focus.play.intensity);
-        else if (focus.play.compare) {
+        else if (focus.play.text && state.info?.voice) {
+          $("sayText").value = focus.play.text;
+          say(focus.play.text);
+        } else if (focus.play.compare) {
           await loadVersions();
           if (ab.versions[0]) await setCompare(ab.versions[0].id);
           playMode(focus.play.variation);

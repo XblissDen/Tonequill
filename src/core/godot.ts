@@ -6,9 +6,12 @@
  */
 import path from "node:path";
 import type { Adaptive, Transition } from "./song.ts";
+import { PAUSES, SENTENCE_END } from "./speech.ts";
 
-/** A quoted string in a .tres file. */
-export const gdString = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+/** A quoted string in a .tres or .gd file. */
+export const gdString = (s: string) =>
+  `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\t/g, "\\t")}"`;
+const gdDict = (d: Readonly<Record<string, number>>) => `{${Object.entries(d).map(([k, v]) => `${gdString(k)}: ${v}`).join(", ")}}`;
 /** A float in a .tres file (always with a decimal point). */
 export const gdFloat = (n: number) => (Number.isInteger(n) ? `${n}.0` : String(Math.round(n * 100000) / 100000));
 const packed = (xs: readonly string[]) => `PackedStringArray(${xs.map(gdString).join(", ")})`;
@@ -23,7 +26,10 @@ export function tresRef(name: string, resDir: string | null | undefined): (file:
 }
 
 /** An AudioStreamRandomizer over the WAV variations; playbackMode is Godot's enum value, randomPitch in semitones. */
-export function randomizerTres(wavs: readonly string[], o: { ref: (file: string) => string; playbackMode: number; randomPitch: number; randomVolumeDb: number }): string {
+export function randomizerTres(
+  wavs: readonly string[],
+  o: { ref: (file: string) => string; playbackMode: number; randomPitch: number; randomVolumeDb: number; voice?: { rate: number; variance: number } },
+): string {
   const lines = [`[gd_resource type="AudioStreamRandomizer" load_steps=${wavs.length + 1} format=3]`, ""];
   wavs.forEach((w, i) => lines.push(`[ext_resource type="AudioStream" path=${gdString(o.ref(w))} id="${i + 1}_sfx"]`));
   lines.push("", "[resource]");
@@ -32,8 +38,117 @@ export function randomizerTres(wavs: readonly string[], o: { ref: (file: string)
   lines.push(`random_volume_offset_db = ${gdFloat(Math.max(0, o.randomVolumeDb))}`);
   lines.push(`streams_count = ${wavs.length}`);
   wavs.forEach((_, i) => lines.push(`stream_${i}/stream = ExtResource("${i + 1}_sfx")`, `stream_${i}/weight = 1.0`));
+  if (o.voice) lines.push(`metadata/tonequill_voice = {\n"rate": ${gdFloat(o.voice.rate)},\n"variance": ${gdFloat(o.voice.variance)}\n}`);
   return lines.join("\n") + "\n";
 }
+
+/** Speaks dialogue with a voice exported as "godot-voice"; plans lines exactly as speech.ts does (its tables come from there). */
+export const VOICE_SCRIPT = `extends AudioStreamPlayer
+## Dialogue blips made with Tonequill (export "godot-voice"). Set voice to the exported .tres, then
+## say("Hello there!") speaks a line, or call speak_char(c) for each character your text box reveals.
+## Letters get the same syllables and pitches as in Tonequill's preview.
+
+signal line_finished
+
+## The exported voice (.tres): every variation is a syllable.
+@export var voice: AudioStreamRandomizer
+## Characters per second for say(); 0 = the voice's own (set in Tonequill).
+@export var chars_per_second := 0.0
+## Semitones of pitch movement between letters; -1 = the voice's own.
+@export var variance := -1.0
+
+const PAUSES := ${gdDict(PAUSES)}
+const SENTENCE_END := ${gdString(SENTENCE_END)}
+
+var _line := 0
+
+
+func _ready() -> void:
+	var meta: Dictionary = voice.get_meta("tonequill_voice", {}) if voice else {}
+	if chars_per_second <= 0.0:
+		chars_per_second = float(meta.get("rate", 15.0))
+	if variance < 0.0:
+		variance = float(meta.get("variance", 1.0))
+	var poly := AudioStreamPolyphonic.new()
+	poly.polyphony = 16
+	stream = poly
+
+
+## Speaks a line; await it, or connect to line_finished.
+func say(text: String) -> void:
+	_line += 1
+	var me := _line
+	var t := 0.0
+	for b in plan_line(text):
+		if b.time > t:
+			await get_tree().create_timer(b.time - t).timeout
+			t = b.time
+		if me != _line:
+			return
+		_blip(b)
+	if me == _line:
+		line_finished.emit()
+
+
+## Stops the line say() is speaking.
+func stop_talking() -> void:
+	_line += 1
+
+
+## One character, for text boxes that reveal text themselves (spaces and punctuation are silent).
+func speak_char(c: String) -> void:
+	for b in plan_line(c, false):
+		_blip(b)
+
+
+## The syllables of a line as Tonequill plans them: [{time, index, semitones, gain_db}].
+func plan_line(text: String, intonation := true) -> Array:
+	var count: int = maxi(1, voice.streams_count) if voice else 1
+	var blips := []
+	var step := 0
+	var sentence := 0
+	var lower := text.to_lower()
+	for i in lower.length():
+		var c := lower[i]
+		if PAUSES.has(c):
+			step += PAUSES[c]
+			if intonation and SENTENCE_END.contains(c):
+				_intone(blips, sentence, c)
+				sentence = blips.size()
+			continue
+		var code := c.unicode_at(0)
+		var vowel := "aeiou".find(c)
+		blips.append({"time": step / chars_per_second, "index": (vowel if vowel >= 0 else code) % count, "semitones": ((code * 3) % 5 - 2) * variance * 0.5, "gain_db": 0.0})
+		step += 1
+	if intonation:
+		_intone(blips, sentence, ".")
+	return blips
+
+
+func _intone(blips: Array, from: int, end: String) -> void:
+	var n := blips.size() - from
+	if n <= 0:
+		return
+	if end == "?":
+		var k := mini(3, n)
+		for j in k:
+			blips[blips.size() - k + j].semitones += variance * (j + 1)
+	elif end == "!":
+		for j in range(from, blips.size()):
+			blips[j].semitones += variance * 0.5
+			blips[j].gain_db += 2.0
+	else:
+		blips[blips.size() - 1].semitones -= variance
+
+
+func _blip(b: Dictionary) -> void:
+	if voice == null or voice.streams_count == 0:
+		return
+	if not playing:
+		play()
+	var pb := get_stream_playback() as AudioStreamPlaybackPolyphonic
+	pb.play_stream(voice.get_stream(b.index), 0.0, b.gain_db, pow(2.0, b.semitones / 12.0))
+`;
 
 /** Wraps a WAV (or a stem group) and reports its tempo: WAV files carry none, and without it Godot switches clips at once. */
 export const CLIP_SCRIPT = `@tool

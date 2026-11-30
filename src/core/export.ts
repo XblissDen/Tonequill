@@ -3,13 +3,14 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { songToMidi } from "./midi.ts";
 import type { SfxSpec } from "./sfx.ts";
-import { adaptiveTres, CLIP_SCRIPT, MUSIC_SCRIPT, randomizerTres, tresRef, type AdaptiveClipFiles } from "./godot.ts";
+import { adaptiveTres, CLIP_SCRIPT, MUSIC_SCRIPT, randomizerTres, tresRef, VOICE_SCRIPT, type AdaptiveClipFiles } from "./godot.ts";
+import { DEFAULT_RATE, DEFAULT_VARIANCE } from "./speech.ts";
 import { adaptiveOf, resolveSong, type SongSpec, type SoundLibrary } from "./song.ts";
 import { renderClips, renderSong } from "./songsynth.ts";
 import { renderSpec } from "./synth.ts";
 import { encodeWav, type BitDepth } from "./wav.ts";
 
-export const EXPORT_FORMATS = ["wav", "godot-randomizer"] as const;
+export const EXPORT_FORMATS = ["wav", "godot-randomizer", "godot-voice"] as const;
 export type ExportFormat = (typeof EXPORT_FORMATS)[number];
 export const PLAYBACK_MODES = ["random-no-repeat", "random", "sequential"] as const;
 export type PlaybackMode = (typeof PLAYBACK_MODES)[number];
@@ -54,14 +55,21 @@ export function buildExport(spec: SfxSpec, name: string, o: ExportOptions): Expo
   });
   if (o.format === "wav") return files;
 
-  // godot-randomizer: the .tres sits next to the WAVs.
+  // godot-randomizer / godot-voice: the .tres sits next to the WAVs.
+  const voice = o.format === "godot-voice";
+  if (voice && vars.length !== total) throw new Error('"godot-voice" needs every variation: each one is a syllable.');
   const tres = randomizerTres(names, {
     ref: tresRef(name, o.resDir),
     playbackMode: PLAYBACK_MODES.indexOf(o.playbackMode ?? "random-no-repeat"),
-    randomPitch: o.randomPitch ?? 0,
-    randomVolumeDb: o.randomVolumeDb ?? 0,
+    randomPitch: voice ? 0 : (o.randomPitch ?? 0),
+    randomVolumeDb: voice ? 0 : (o.randomVolumeDb ?? 0),
+    ...(voice ? { voice: { rate: spec.voice?.rate ?? DEFAULT_RATE, variance: spec.voice?.variance ?? DEFAULT_VARIANCE } } : {}),
   });
   files.push({ path: `${name}.tres`, data: Buffer.from(tres), mime: "text/plain" });
+  if (voice) {
+    const dir = path.posix.dirname(name);
+    files.push({ path: dir === "." ? "tonequill_voice.gd" : `${dir}/tonequill_voice.gd`, data: Buffer.from(VOICE_SCRIPT), mime: "text/plain" });
+  }
   return files;
 }
 

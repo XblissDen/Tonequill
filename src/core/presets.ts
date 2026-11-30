@@ -492,6 +492,89 @@ export const PRESETS: Record<string, SfxSpec> = {
       },
     ],
   },
+
+  "voice-chirpy": {
+    category: "voice",
+    notes: "Dialogue blips for a small, cheerful character: bright buzzy syllables with random vowels and a tiny consonant tick.",
+    variations: 8,
+    voice: { rate: 18, variance: 1.5 },
+    layers: [
+      {
+        name: "voice",
+        wave: "saw",
+        freq: "C5",
+        pitch: { rand: [-1, 1] },
+        env: { attack: 0.004, decay: 0.07, sustain: 0, release: 0.02 },
+        fx: [{ type: "formant", vowel: { rand: [0, 4] }, shift: 6, q: 1.5 }],
+      },
+      {
+        name: "tick",
+        wave: "noise",
+        env: { attack: 0, decay: 0.008, sustain: 0, release: 0.004 },
+        gain: -16,
+        fx: [{ type: "bandpass", cutoff: 3500, q: 1 }],
+      },
+    ],
+  },
+
+  "voice-gruff": {
+    category: "voice",
+    notes: "Dialogue blips for a big, slow character: low growly syllables with a dark throat.",
+    variations: 6,
+    voice: { rate: 11, variance: 1 },
+    layers: [
+      {
+        name: "voice",
+        wave: "saw",
+        freq: "A2",
+        pitch: { rand: [-1, 1] },
+        env: { attack: 0.006, decay: 0.12, sustain: 0, release: 0.03 },
+        fx: [
+          { type: "formant", vowel: { rand: [0, 4] }, shift: -5, q: 1.2 },
+          { type: "drive", amount: 0.3 },
+          { type: "lowpass", cutoff: 3000 },
+        ],
+      },
+    ],
+  },
+
+  "voice-robot": {
+    category: "voice",
+    notes: "Dialogue blips for a robot or terminal: crushed pulse syllables, wide pitch steps.",
+    variations: 6,
+    voice: { rate: 16, variance: 2 },
+    layers: [
+      {
+        name: "voice",
+        wave: "pulse",
+        duty: 0.3,
+        freq: "A3",
+        pitch: { pick: [0, 3, 5, 7] },
+        env: { attack: 0.002, decay: 0.06, sustain: 0, release: 0.01 },
+        fx: [
+          { type: "formant", vowel: { rand: [0, 4] }, q: 2 },
+          { type: "crush", bits: 6, rate: 8000 },
+        ],
+      },
+    ],
+  },
+
+  "voice-beep": {
+    category: "voice",
+    notes: "Classic text beep: one short square blip per letter, barely changing pitch.",
+    variations: 4,
+    voice: { rate: 20, variance: 0.5 },
+    layers: [
+      {
+        name: "beep",
+        wave: "square",
+        freq: "E5",
+        pitch: { rand: [-1.5, 1.5] },
+        env: { attack: 0.001, decay: { rand: [0.028, 0.045] }, sustain: 0, release: 0.01 },
+        fx: [{ type: "lowpass", cutoff: 5000 }],
+      },
+    ],
+  },
 };
 
 export const PRESET_NAMES = Object.keys(PRESETS);

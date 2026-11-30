@@ -339,7 +339,70 @@ export function applyFx(x: Float32Array, sr: number, fx: readonly Fx[], t0 = 0):
       case "reverb":
         reverb(x, sr, f.size, f.damp, f.mix, f.predelay);
         break;
+      case "formant":
+        formant(x, sr, series(f.vowel, x.length, sr, "lin", t0), f.shift, f.q, f.mix);
+        break;
     }
+  }
+}
+
+/**
+ * Formants (Hz) of the vowels u, o, a, e, i (a neutral adult voice) and the gain of each band. The
+ * upper bands are lifted to make up for the source: a saw or pulse falls about 6 dB per octave, and
+ * without the lift F2, which tells e from o and i from u, would drown under F1. Back vowels (o, u)
+ * keep weaker upper formants, as in speech.
+ */
+const FORMANTS: readonly { f: readonly [number, number, number]; g: readonly [number, number, number] }[] = [
+  { f: [300, 870, 2240], g: [1, 1.2, 0.4] }, // u
+  { f: [570, 840, 2410], g: [1, 1.4, 0.5] }, // o
+  { f: [730, 1090, 2440], g: [1, 1.6, 0.8] }, // a
+  { f: [530, 1840, 2480], g: [1, 1.8, 1] }, // e
+  { f: [270, 2290, 3010], g: [1, 2.2, 1.2] }, // i
+];
+const FORMANT_BW = [80, 100, 120];
+
+/**
+ * Formant filter: three band-passes in parallel at the vowel's resonances, so a buzzy source (saw,
+ * pulse, noise) speaks a vowel. vowel moves 0…4 through u, o, a, e, i (in between: log-interpolated);
+ * shift moves the formants in semitones (smaller or larger "throat"), q sharpens them.
+ */
+export function formant(x: Float32Array, sr: number, vowel: Float32Array, shift: number, q: number, mix: number): void {
+  const scale = Math.pow(2, shift / 12);
+  const nyq = sr * 0.45;
+  const ic1 = [0, 0, 0];
+  const ic2 = [0, 0, 0];
+  const a1 = [0, 0, 0];
+  const a2 = [0, 0, 0];
+  const a3 = [0, 0, 0];
+  const k = [0, 0, 0];
+  const gain = [0, 0, 0];
+  for (let i = 0; i < x.length; i++) {
+    if ((i & 7) === 0) {
+      // Coefficients every 8 samples: vowels move far slower than that.
+      const v = Math.min(4, Math.max(0, vowel[i]));
+      const lo = Math.min(3, Math.floor(v));
+      const t = v - lo;
+      for (let b = 0; b < 3; b++) {
+        const fc = Math.min(nyq, Math.exp((1 - t) * Math.log(FORMANTS[lo].f[b]) + t * Math.log(FORMANTS[lo + 1].f[b])) * scale);
+        const g = Math.tan((Math.PI * fc) / sr);
+        k[b] = FORMANT_BW[b] / (fc * q);
+        a1[b] = 1 / (1 + g * (g + k[b]));
+        a2[b] = g * a1[b];
+        a3[b] = g * a2[b];
+        gain[b] = (1 - t) * FORMANTS[lo].g[b] + t * FORMANTS[lo + 1].g[b];
+      }
+    }
+    const v0 = x[i];
+    let y = 0;
+    for (let b = 0; b < 3; b++) {
+      const v3 = v0 - ic2[b];
+      const v1 = a1[b] * ic1[b] + a2[b] * v3;
+      const v2 = ic2[b] + a2[b] * ic1[b] + a3[b] * v3;
+      ic1[b] = 2 * v1 - ic1[b];
+      ic2[b] = 2 * v2 - ic2[b];
+      y += k[b] * v1 * gain[b];
+    }
+    x[i] = v0 + mix * (y * 2 - v0);
   }
 }
 

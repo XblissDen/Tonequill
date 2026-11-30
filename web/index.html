@@ -57,6 +57,12 @@
             <label class="field" title="Player volume">vol <input id="volume" type="range" min="0" max="1" step="0.01" value="0.8" /></label>
           </div>
 
+          <div class="row say" id="sayRow" hidden>
+            <input id="sayText" type="text" value="Hello there! Are you new in town?" title="A line of dialogue: one syllable per letter" />
+            <button id="say" class="primary" title="Speak the line (Enter)">Say</button>
+            <label class="field" title="Characters per second">speed <input id="sayRate" type="number" min="2" max="40" step="1" /></label>
+          </div>
+
           <div class="strip-wrap">
             <div class="strip" id="strip">
               <img id="stripImg" alt="" draggable="false" />
@@ -121,6 +127,7 @@
               <h2>Export</h2>
               <button id="exportWav">WAV</button>
               <button id="exportGodot" title="WAV variations + AudioStreamRandomizer .tres">Godot randomizer</button>
+              <button id="exportVoice" title="The syllables, a .tres and tonequill_voice.gd: say(text) in game" hidden>Godot voice</button>
               <button id="exportMidi" title="One track per instrument, drums on channel 10" hidden>MIDI</button>
               <button id="exportAdaptive" title="A WAV per clip and stem, a .tres (AudioStreamSynchronized or Interactive) and tonequill_music.gd" hidden>Godot adaptive</button>
               <span class="hint small" id="exportResult"></span>

@@ -28,6 +28,7 @@ import { renderPreview, renderVariations } from "../core/preview.ts";
 import { buildReport, headline, summaryText } from "../core/report.ts";
 import { CATEGORIES, MAX_VARIATIONS, newDoc, parseSpec, resolveSfx, stringifySpec, type SfxDoc, type SfxSpec } from "../core/sfx.ts";
 import { setSampleSource } from "../core/samples.ts";
+import { renderLine } from "../core/speech.ts";
 import { defaultWorkspaceDir, validateName, Workspace } from "../core/store.ts";
 import { render, SAMPLE_RATES } from "../core/synth.ts";
 import { VERSION } from "../core/version.ts";
@@ -146,6 +147,7 @@ const zSpec = z
         'Synth layers: {name, wave, freq, length, env{attack,hold,decay,sustain,release}, gain, pitch, start, vibrato, tremolo, arp, fm, unison, fx[], repeat, mute}, or sample layers {sample: "steps/wood_1" | {pick: [...]} | {file, from, to, reverse, loop}} instead of wave/freq. Full reference: guide topic "format", samples: topic "samples".',
       ),
     master: z.record(z.string(), z.unknown()).optional().describe("{fx[], pitch, gain, level{mode,target,ceiling,limit}}"),
+    voice: z.record(z.string(), z.number()).optional().describe("Category voice: {rate: characters/s, variance: semitones} for spoken lines (guide topic dialogue)."),
   })
   .strict()
   .describe('A complete sfx spec (see guide topic "format").');
@@ -165,7 +167,7 @@ const zLayerOp = z.discriminatedUnion("action", [
 // ---------- server ----------
 
 const INSTRUCTIONS = `Tonequill is a local sound-effects studio for games. You design sounds as synth layers + effects in *.sfx.json files; the user listens in a live browser player (open_player, play) and exports WAVs or Godot resources.
-Before your first sound in a session, read guide (topic "workflow", then "format"); read "synthesis", "recipes", "levels", "variations" or "godot" when relevant, and "retro" (sfxr-style 8-bit), "percussion" (drums, metal, bells, FM) "everyday" (phone tones, sirens, bubbles, doors, motors, hum, gravel and snow steps) or "ambience" (seamless loops: fire, rain, wind) for ready-to-use specs, and "samples" to build on recordings (import_sample).
+Before your first sound in a session, read guide (topic "workflow", then "format"); read "synthesis", "recipes", "levels", "variations" or "godot" when relevant, and "retro" (sfxr-style 8-bit), "percussion" (drums, metal, bells, FM) "everyday" (phone tones, sirens, bubbles, doors, motors, hum, gravel and snow steps) or "ambience" (seamless loops: fire, rain, wind) for ready-to-use specs, "samples" to build on recordings (import_sample), and "dialogue" for talking characters (voice blips, formant vowels).
 You cannot hear: every create/edit returns measurements (length, loudness, envelope, pitch path, band balance, warnings). Check them against your intent and use render_preview (waveform, level, spectrogram, per-layer lanes, variations) before calling a sound done; run audit at the end, then play it for the user and ask for feedback.
 Music: create_song / edit_song / get_song write songs (*.song.json): instruments, patterns as rows of steps, and a sequence; read guide topic "music" first, and "adaptive" for stems, intensity levels and clips that switch in game. Every song change returns the chords by bar, part ranges and notes outside the key; render_preview shows the piano roll.
 Sounds are files <workspace>/<name>.sfx.json, songs <name>.song.json (workspace: ${ws.root}). Exports go to <workspace>/exports unless outDir is given.`;
@@ -408,6 +410,7 @@ server.registerTool(
       fromBar: z.number().int().min(1).optional().describe("Songs: first bar to show (1-based)."),
       toBar: z.number().int().min(1).optional().describe("Songs: last bar to show."),
       clip: z.string().optional().describe('Adaptive songs: the clip to show (default "main").'),
+      text: z.string().max(400).optional().describe("Voices (category voice): render this line of dialogue as blips, one syllable per letter."),
     },
     annotations: { readOnlyHint: true },
   },
@@ -424,6 +427,19 @@ server.registerTool(
       await ws.setFocus(name);
       const spec = doc.spec;
       const count = spec.variations ?? 1;
+      if (a.text) {
+        const line = renderLine(spec, a.text);
+        const an = analyze(line.samples, line.sampleRate);
+        const png = renderPreview({ title: `${name.toUpperCase()} SAYS "${a.text.slice(0, 40).toUpperCase()}"`, samples: line.samples, sampleRate: line.sampleRate });
+        const used = new Map<number, number>();
+        for (const b of line.blips) used.set(b.index, (used.get(b.index) ?? 0) + 1);
+        const unused = Array.from({ length: count }, (_, i) => i).filter((i) => !used.has(i));
+        const rate = spec.voice?.rate ?? 15;
+        return ok(
+          `"${a.text}": ${line.blips.length} syllables in ${line.duration.toFixed(2)} s (${rate} characters/s) · loudness ${an.loudness.toFixed(1)} LUFS · peak ${an.peakDb.toFixed(1)} dBFS\nSyllables used (variation × times): ${[...used].sort((x, y) => x[0] - y[0]).map(([i, n]) => `${i + 1}×${n}`).join(" ")}${unused.length ? ` · not in this line: ${unused.map((i) => i + 1).join(", ")}` : ""}\nPitch: ${line.blips.map((b) => (b.semitones >= 0 ? "+" : "") + b.semitones.toFixed(1)).join(" ")}`,
+          [imageContent(png)],
+        );
+      }
       if (a.variations) {
         const items = Array.from({ length: count }, (_, i) => ({ variation: i + 1, samples: render(resolveSfx(spec, i + 1)).samples }));
         const png = renderVariations(`${name.toUpperCase()} · ${count} VARIATION${count > 1 ? "S" : ""}`, items, 44100);
@@ -476,6 +492,7 @@ server.registerTool(
       variation: z.union([z.number().int().min(1), z.enum(["random", "sequence"])]).optional(),
       clip: z.string().optional().describe("Adaptive songs: play this clip (and switch between clips in the player)."),
       intensity: z.string().optional().describe("Adaptive songs: start at this intensity level."),
+      text: z.string().max(400).optional().describe("Voices (category voice): speak this line of dialogue with the sound's syllables."),
       compare: z.boolean().optional().describe("Load the previous version as B so the user can switch A/B (B key) at the same moment. Use after a change when the difference is subtle."),
     },
   },
@@ -485,12 +502,14 @@ server.registerTool(
       ws.requireKind(name);
       const url = await ensurePlayer();
       if ((a.clip || a.intensity) && ws.kindOf(name) !== "song") throw new Error("clip and intensity are for adaptive songs.");
+      if (a.text && ws.kindOf(name) !== "sfx") throw new Error("text is spoken with a voice sound (category voice), not a song.");
       await ws.setFocus(name, {
         variation: a.variation ?? 1,
         nonce: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         ...(a.clip ? { clip: a.clip } : {}),
         ...(a.intensity ? { intensity: a.intensity } : {}),
         ...(a.compare ? { compare: true } : {}),
+        ...(a.text ? { text: a.text } : {}),
       });
       if (!url) return ok(`The player is disabled or could not start, so nothing played. Ask the user to listen to an export instead.`);
       return ok(
@@ -504,7 +523,7 @@ server.registerTool(
   {
     title: "Export",
     description:
-      '"wav": one mono WAV per variation (name.wav or name_1.wav, name_2.wav …); loops carry loop points. "godot-randomizer": the WAVs plus name.tres, an AudioStreamRandomizer that picks a variation on every play (res:// paths when outDir is inside a Godot project). Songs: "wav" (loop points from the loop start; Godot loops it on import), "midi" (one track per instrument, drums on channel 10), or "godot-adaptive" for songs with stems or clips (a WAV per clip and stem, name.tres and tonequill_music.gd: guide topic "adaptive").',
+      '"wav": one mono WAV per variation (name.wav or name_1.wav, name_2.wav …); loops carry loop points. "godot-randomizer": the WAVs plus name.tres, an AudioStreamRandomizer that picks a variation on every play (res:// paths when outDir is inside a Godot project). "godot-voice" (category voice): the syllables, name.tres and tonequill_voice.gd, which speaks lines in game (say(text), speak_char(c)). Songs: "wav" (loop points from the loop start; Godot loops it on import), "midi" (one track per instrument, drums on channel 10), or "godot-adaptive" for songs with stems or clips (a WAV per clip and stem, name.tres and tonequill_music.gd: guide topic "adaptive").',
     inputSchema: {
       name: zName,
       format: z.enum([...EXPORT_FORMATS, "midi", "godot-adaptive"]),
@@ -522,7 +541,7 @@ server.registerTool(
       const name = validateName(a.name);
       const outDir = a.outDir ? path.resolve(ws.root, a.outDir) : ws.exportsDir;
       if (ws.kindOf(name) === "song") {
-        if (a.format === "godot-randomizer") throw new Error('Songs export as "wav", "midi" or "godot-adaptive".');
+        if (a.format === "godot-randomizer" || a.format === "godot-voice") throw new Error('Songs export as "wav", "midi" or "godot-adaptive".');
         const sdoc = await ws.loadSong(name);
         const resDir = a.format === "godot-adaptive" ? await findGodotResDir(outDir) : null;
         const files = buildSongExport(sdoc.spec, name, { format: a.format, sampleRate: a.sampleRate, bitDepth: a.bitDepth, sounds: sdoc.sounds, resDir });

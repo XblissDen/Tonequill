@@ -22,6 +22,8 @@ import { renderClips, renderSong, renderSongSpec } from "../src/core/songsynth.t
 import { inKey, noteName, parseKey } from "../src/core/theory.ts";
 import { Workspace } from "../src/core/store.ts";
 import { MELODIC } from "../src/core/instruments.ts";
+import { PAUSES, planLine, renderLine } from "../src/core/speech.ts";
+import { VOICE_SCRIPT } from "../src/core/godot.ts";
 import { sampleRefs, setSampleSource, type SampleData } from "../src/core/samples.ts";
 import { writeFile, mkdir } from "node:fs/promises";
 
@@ -551,6 +553,68 @@ test("humanize: small, stable offsets per note; the written notes stay on the gr
   const a = renderSong(tight).samples;
   const b = renderSong(loose).samples;
   assert.ok(a.some((v, i) => Math.abs(v - b[i]) > 1e-3), "and it is heard");
+});
+
+// ---------- voices ----------
+
+test("formant: each vowel puts the energy where its formants are; points morph", () => {
+  // Share of a saw's energy above 1.5 kHz (F2 of e and i) and between 500 and 900 Hz (F1 of a, o).
+  const share = (vowel: unknown) => {
+    const r = renderSpec({ category: "other", layers: [{ wave: "saw", freq: 110, length: 0.4, fx: [{ type: "formant", vowel }] }], master: { level: { mode: "off" } } } as SfxSpec);
+    const m = spectrumAt(r.samples, Math.round(0.2 * 44100), 4096, 4096);
+    const bin = (hz: number) => Math.round((hz * 4096) / 44100);
+    let all = 0;
+    let high = 0;
+    let f1 = 0;
+    for (let k = 1; k < 2048; k++) {
+      const e = m[k] * m[k];
+      all += e;
+      if (k >= bin(1500)) high += e;
+      if (k >= bin(500) && k <= bin(900)) f1 += e;
+    }
+    return { high: high / all, f1: f1 / all };
+  };
+  const [a, e, i, o, u] = ["a", "e", "i", "o", "u"].map(share);
+  assert.ok(i.high > u.high * 3 && e.high > o.high * 3, `front vowels are brighter: i ${i.high} u ${u.high} e ${e.high} o ${o.high}`);
+  assert.ok(a.f1 > i.f1 * 3 && o.f1 > u.f1 * 2, `open vowels have a high F1: a ${a.f1} i ${i.f1} o ${o.f1} u ${u.f1}`);
+  const morph = share([[0, "u"], [0.4, "a"]]);
+  assert.ok(morph.f1 > u.f1, "a morph moves toward a");
+  assert.throws(() => parseSpec({ layers: [{ wave: "saw", length: 0.1, fx: [{ type: "formant", vowel: "y" }] }] }), /"y" is not a vowel/);
+});
+
+test("dialogue lines: syllables per letter, pauses, intonation; the Godot script uses the same tables", () => {
+  const plan = planLine("Hi, you? Ok!", 5, 1, 10);
+  assert.deepEqual(plan.map((b) => b.char).join(""), "hiyouok");
+  assert.deepEqual(plan.map((b) => Math.round(b.time * 10)), [0, 1, 6, 7, 8, 15, 16], "a comma is 3 steps, a question mark 5, a space 1");
+  assert.deepEqual(plan.map((b) => b.index), [104 % 5, 2, 121 % 5, 3, 4, 3, 107 % 5], "vowels a e i o u are syllables 1–5");
+  const st = (c: string) => ((((c.codePointAt(0)! * 3) % 5) - 2) * 0.5);
+  assert.deepEqual(plan.slice(2, 5).map((b) => b.semitones), [st("y") + 1, st("o") + 2, st("u") + 3], "a question rises");
+  assert.equal(plan[1].semitones, st("i"), "a comma ends no sentence");
+  assert.deepEqual(plan.slice(5).map((b) => b.gainDb), [2, 2], "an exclamation is louder");
+  assert.equal(planLine("Bye.", 4, 1).at(-1)!.semitones, st("e") - 1, "a statement falls at the end");
+  assert.deepEqual(planLine("Hi, you? Ok!", 5, 1, 10), plan, "deterministic");
+
+  const line = renderLine(PRESETS["voice-beep"], "Hello there!");
+  assert.equal(line.blips.length, 10);
+  assert.ok(line.duration > 0.5 && line.duration < 1, `${line.duration} s at 20 characters per second`);
+  assert.ok(line.samples.some((v) => Math.abs(v) > 0.05));
+
+  for (const [k, v] of Object.entries(PAUSES)) {
+    const gd = JSON.stringify(k).replace(/^"|"$/g, "");
+    assert.ok(VOICE_SCRIPT.includes(`"${gd}": ${v}`), `tonequill_voice.gd pauses ${JSON.stringify(k)}`);
+  }
+});
+
+test("godot-voice: the syllables, a randomizer with the voice settings, and the script", () => {
+  const files = buildExport(parseSpec(structuredClone(PRESETS["voice-chirpy"])), "npc/bob", { format: "godot-voice" });
+  assert.deepEqual(files.map((f) => f.path), [...Array.from({ length: 8 }, (_, i) => `npc/bob_${i + 1}.wav`), "npc/bob.tres", "npc/tonequill_voice.gd"]);
+  const tres = files[8].data.toString();
+  assert.match(tres, /metadata\/tonequill_voice = \{\n"rate": 18\.0,\n"variance": 1\.5\n\}/);
+  assert.match(tres, /random_pitch = 1\.0/, "pitch comes from the letters, not from random");
+  assert.match(files[9].data.toString(), /func say\(text: String\) -> void:/);
+  assert.throws(() => buildExport(parseSpec(structuredClone(PRESETS["voice-chirpy"])), "v", { format: "godot-voice", variations: [1, 2] }), /needs every variation/);
+  const saved = docFromJSON(JSON.parse(stringifySpec(docToJSON(newDoc(structuredClone(PRESETS["voice-chirpy"]))))));
+  assert.deepEqual(saved.spec.voice, { rate: 18, variance: 1.5 }, "the voice settings survive a save");
 });
 
 // ---------- versions (A/B) ----------

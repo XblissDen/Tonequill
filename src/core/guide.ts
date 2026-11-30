@@ -50,7 +50,7 @@ Layer fields:
 - repeat {times, interval, gain dB/repeat, pitch st/repeat, ratio}: double buzzes, rattles, stutters; ratio < 1 shortens every next gap (bouncing ball 0.7), > 1 lengthens it
 - mute: true leaves the layer out
 
-FX (layer.fx and master.fx): lowpass | highpass | bandpass | notch {cutoff, q, slope 12|24} (cutoff/q may be points: sweeps) · peak | lowshelf | highshelf {freq, gain, q} · drive {amount 0–1} · crush {bits, rate} · comb {freq, feedback, mix} (resonance at freq and its multiples: metal, tubes; swept = flanger, jet) · delay {time, feedback, mix, tone} · reverb {size, damp, mix, predelay}.
+FX (layer.fx and master.fx): lowpass | highpass | bandpass | notch {cutoff, q, slope 12|24} (cutoff/q may be points: sweeps) · peak | lowshelf | highshelf {freq, gain, q} · drive {amount 0–1} · crush {bits, rate} · comb {freq, feedback, mix} (resonance at freq and its multiples: metal, tubes; swept = flanger, jet) · delay {time, feedback, mix, tone} · reverb {size, damp, mix, predelay} · formant {vowel "a"|"e"|"i"|"o"|"u" (points morph between them), shift st, q, mix} (a buzzy source speaks a vowel: voices, creatures, robots, "wah"; topic dialogue).
 
 Master: pitch (all layers; rand here makes simple pitch variations), gain (dB vs target), fx, level {mode "loudness"|"peak"|"off", target LUFS, ceiling dBFS (-1), limit}.
 Loop: "loop": true (or {"crossfade": s}, default 0.5) at the top makes a seamless loop as long as the longest layer gate (start + length); what plays past it is blended into the start. Topic ambience.
@@ -282,6 +282,16 @@ Reading the results: the summary gives "Harmony by bar" (chord names and roman n
 Cheat sheet: C major chords I C, ii Dm, iii Em, IV F, V G, vi Am, vii° Bdim. A minor: i Am, ii° Bdim, III C, iv Dm, v Em (V E with G# in harmonic minor), VI F, VII G. Intervals in semitones: 3 minor third, 4 major third, 5 fourth, 7 fifth, 12 octave.
 
 Adaptive music (stems that fade with intensity, clips that switch on the bar): topic adaptive.`,
+
+  dialogue: `# Dialogue blips and voices
+Text that types out with a little sound per letter (the babble of life sims, the beep of retro RPGs), talking creatures, robots. A voice is a sound with category "voice" whose variations are syllables (5–8): every letter of a line plays one, always the same one with the same small pitch offset, so a word always sounds alike.
+- Presets: voice-chirpy (small, cheerful), voice-gruff (big, slow), voice-robot, voice-beep (one classic beep). Start from one and shape it.
+- "voice": {"rate": characters per second (default 15; 10 slow and weighty, 22 chatty), "variance": semitones of movement between letters and for intonation (default 1; 0.5 flat, 2 lively)} at the top of the spec.
+- A line: questions rise at the end, exclamations sit higher and 2 dB louder, other sentences fall on the last syllable; spaces, commas and full stops are short, medium and long pauses.
+- Hear it: play {name, text: "Hello there! Are you new in town?"}; render_preview {name, text} shows the line and lists the syllables and pitches used. The player has a Say box for voices.
+- Syllables: a buzzy source (saw or pulse) through a formant fx says a vowel; {"type": "formant", "vowel": {"rand": [0, 4]}} gives every variation its own. shift +4…+12 for small creatures and children, −4…−12 for big ones; q 1.5–2 sounds more like talking. Points morph inside a syllable: [[0, "u"], [0.05, "a"]] says "wa". The pitch sets the size: C5–E5 small and cute, A3–C4 adult, A2 big. Keep syllables 40–130 ms (sustain 0) so they do not smear at 15–20 a second; a soft noise tick (bandpass 3–4 kHz, -16 dB, 8 ms) reads as consonants; crush or a pulse source makes it robotic.
+- The formant fx works outside dialogue too: a creature growl (saw at 80 Hz, vowel morph "o" → "a", shift -8, drive), robot speech, a "wah" sweep on a synth.
+- Godot: export "godot-voice" writes the syllables, <name>.tres and tonequill_voice.gd. Give an AudioStreamPlayer the script and the .tres as voice, then await $Voice.say("Hello there!"), or call $Voice.speak_char(c) for every character your text box reveals; stop_talking() cuts a line. The script plans lines exactly as the preview does.`,
 
   samples: `# Recorded samples
 Synthesis does tones, noise and chip sounds well; real sources (steps on a particular floor, cloth, glass, wood, voices, a real kick) sound best from recordings. WAV files in <workspace>/samples/ play as layers; import_sample copies a file or a whole pack there and reports each one's length, level, leading silence and pitch; list_sounds lists them.
