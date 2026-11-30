@@ -67,6 +67,20 @@
 
           <div class="metrics" id="metrics"></div>
 
+          <div class="panel compare" id="comparePanel" hidden>
+            <div class="row">
+              <h2>Compare</h2>
+              <select id="versions" title="An earlier version to compare with (B)"></select>
+              <div class="group" id="abGroup" hidden>
+                <button id="abA" title="The current version (B key switches)">A · now</button>
+                <button id="abB" title="The earlier version (B key switches)">B</button>
+              </div>
+              <button id="restoreB" hidden title="Make B the current version again (undoable)">Restore B</button>
+              <span class="hint small" id="abInfo"></span>
+            </div>
+            <ul class="diff" id="abDiff" hidden></ul>
+          </div>
+
           <div class="panel adaptive" id="adaptivePanel" hidden>
             <div class="row">
               <h2>Adaptive</h2>

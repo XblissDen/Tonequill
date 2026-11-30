@@ -40,7 +40,7 @@ Songs are tracker-style: instruments (built-in chip, synth and keys presets, you
 ## Why Tonequill
 
 - **No DAW or sample library required.** Claude synthesizes everything itself. There is nothing to install, license or keep open.
-- **Live player.** Every change shows up in the browser right away. The player follows the sound Claude is working on, plays variations one by one, at random with pitch jitter (like a game would), or in a row (the footstep test), and mutes or solos layers.
+- **Live player.** Every change shows up in the browser right away. The player follows the sound Claude is working on, plays variations one by one, at random with pitch jitter (like a game would), or in a row (the footstep test), and mutes or solos layers. **A/B** compares the current version with any earlier one: both play in sync and the B key switches at the same moment; the panel lists what changed, and an earlier version can be restored.
 - **Loudness that balances a set.** Each sound is scaled to a loudness target for its category (UI quieter, explosions louder), with a peak ceiling. A whole set made this way sits together without hand-mixing.
 - **Claude checks its own work.** `audit` catches clipping, a missed loudness target, silence at the start (lag in game), clicks, sub-bass that phones can't play, harshness, inaudible layers, and variations that are too alike.
 - **Plain-text files that work with git.** Each sound is a readable `*.sfx.json`. History with undo.
@@ -100,7 +100,7 @@ Without Claude running:
 npm run player -- --dir /path/to/tonequill-audio --open
 ```
 
-Player keys: `space` play, `1`–`9` variation, `r` random (with pitch jitter), `s` sequence, `esc` stop. Click the waveform to play from that point. `Ctrl+S` saves in the JSON editor.
+Player keys: `space` play, `1`–`9` variation, `r` random (with pitch jitter), `s` sequence, `b` switch A/B, `a` adaptive playback, `esc` stop. Click the waveform to play from that point. `Ctrl+S` saves in the JSON editor.
 
 ## Tools
 
@@ -116,7 +116,7 @@ Player keys: `space` play, `1`–`9` variation, `r` random (with pitch jitter), 
 | `edit_song` | Replace the song or set paths (`patterns.A.lead.2` = bar 3 of that line, `sequence`, `tempo`). Miscounted bars are rejected with the bar number. |
 | `render_preview` | Sounds: waveform, dB level, spectrogram and timeline; `layers` lanes, `variations` grid, `from`/`to` zoom. Songs: piano roll and mix, `fromBar`/`toBar`, `clip`. |
 | `audit` | Problems across all variations. |
-| `play` | Plays a sound in the player: one variation, `random` or `sequence`; adaptive songs at a `clip` and `intensity`. |
+| `play` | Plays a sound in the player: one variation, `random` or `sequence`; adaptive songs at a `clip` and `intensity`; `compare` loads the previous version as B. |
 | `export` | `wav` or `godot-randomizer`; sample rate, bit depth, subset of variations, random pitch/volume. Songs: `wav` (loop points), `midi` or `godot-adaptive`. |
 | `manage_sound` | Duplicate, rename, delete (to trash), undo, notes. |
 | `import_sample` | Copies a WAV or a folder of them into `samples/` and reports length, level, leading silence and pitch. |

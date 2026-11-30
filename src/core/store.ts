@@ -92,7 +92,7 @@ export interface Focus {
   name: string;
   at: string;
   /** Set by the play tool: the player plays this once when it sees a new nonce. */
-  play?: { variation: number | "random" | "sequence"; nonce: string; clip?: string; intensity?: string };
+  play?: { variation: number | "random" | "sequence"; nonce: string; clip?: string; intensity?: string; compare?: boolean };
 }
 
 function isCode(e: unknown, ...codes: string[]): boolean {
@@ -465,6 +465,41 @@ export class Workspace {
     await atomicWrite(this.file(name, kind), content);
     await fs.rm(snap, { force: true });
     return true;
+  }
+
+  /** Earlier saved versions, newest first: id (the history file name) and when it was replaced (ms). */
+  async versions(name: string): Promise<{ id: string; at: number }[]> {
+    let files: string[];
+    try {
+      files = (await fs.readdir(this.historyDir(name))).filter((f) => kindOfFile(f));
+    } catch {
+      return [];
+    }
+    return files
+      .sort()
+      .reverse()
+      .map((id) => ({ id, at: Number(id.split("-")[0]) || 0 }));
+  }
+
+  /** An earlier version's JSON (as saved), by its id from versions(). */
+  async readVersion(name: string, id: string): Promise<unknown> {
+    if (!/^\d+-\d+\.(sfx|song)\.json$/.test(id)) throw new Error(`No version "${id}".`);
+    let text: string;
+    try {
+      text = await fs.readFile(path.join(this.historyDir(name), id), "utf8");
+    } catch {
+      throw new Error(`No version "${id}" of "${validateName(name)}" (it may have been undone or pruned).`);
+    }
+    return JSON.parse(text);
+  }
+
+  /** Makes an earlier version current again; the current one goes to history, so this can be undone. */
+  async restoreVersion(name: string, id: string): Promise<void> {
+    const json = (await this.readVersion(name, id)) as Record<string, unknown>;
+    const kind = kindOfFile(id)!;
+    if (this.requireKind(name) !== kind) throw new Error(`Version "${id}" is a ${kind}, but "${validateName(name)}" is not.`);
+    if (kind === "song") await this.saveSong(name, songDocFromJSON(json, await this.songSounds(json)));
+    else await this.save(name, docFromJSON(json));
   }
 
   async historyCount(name: string): Promise<number> {

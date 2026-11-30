@@ -83,3 +83,57 @@ export function applyLayerOp(spec: SfxSpec, op: LayerOp): void {
     }
   }
 }
+
+export interface Change {
+  /** "layers.body.freq", "patterns.A.lead.2" (bar 3), "master.level.target". */
+  path: string;
+  from: string;
+  to: string;
+}
+
+const SKIP = new Set(["updated", "created", "tonequill", "kind"]);
+
+/**
+ * What differs between two versions of a sound or song, as paths with the old and new value (compact
+ * JSON, cut at 48 characters). Layers are named by name, pattern lines by bar index; points and other
+ * arrays of numbers count as one value.
+ */
+export function specDiff(a: unknown, b: unknown, limit = 40): Change[] {
+  const out: Change[] = [];
+  const show = (v: unknown) => {
+    if (v === undefined) return "—";
+    const t = JSON.stringify(v);
+    return t.length > 48 ? `${t.slice(0, 47)}…` : t;
+  };
+  const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+  const keyed = (arr: unknown[]): Map<string, unknown> | null => {
+    if (!arr.every(isObj)) return null;
+    return new Map(arr.map((x, i) => [typeof x.name === "string" ? x.name : `layer${i + 1}`, x]));
+  };
+  const walk = (x: unknown, y: unknown, path: string, root: boolean): void => {
+    if (out.length >= limit) return;
+    if (JSON.stringify(x) === JSON.stringify(y)) return;
+    if (isObj(x) && isObj(y)) {
+      for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) {
+        if (root && SKIP.has(k)) continue;
+        walk(x[k], y[k], path ? `${path}.${k}` : k, false);
+      }
+      return;
+    }
+    if (Array.isArray(x) && Array.isArray(y)) {
+      const kx = keyed(x);
+      const ky = keyed(y);
+      if (kx && ky) {
+        for (const k of new Set([...kx.keys(), ...ky.keys()])) walk(kx.get(k), ky.get(k), `${path}.${k}`, false);
+        return;
+      }
+      if (x.every((v) => typeof v === "string") && y.every((v) => typeof v === "string")) {
+        for (let i = 0; i < Math.max(x.length, y.length); i++) walk(x[i], y[i], `${path}.${i}`, false);
+        return;
+      }
+    }
+    out.push({ path, from: show(x), to: show(y) });
+  };
+  walk(a, b, "", true);
+  return out;
+}

@@ -13,7 +13,7 @@ Loop for every sound:
 3. Read the summary that create/edit return: length, loudness, envelope times, pitch path, band balance, warnings. Check it against your intent: a jump should rise (Pitch: G3 → C5), a hit should be loudest in the first 10 ms, a UI click should be under 60 ms.
 4. render_preview with layers:true to see each layer's share; zoom with from/to on the attack. Fix what does not match.
 5. Repeated sounds (footsteps, hits, shots, jumps): variations 3–6 with rand ranges; render_preview variations:true to compare.
-6. audit, fix warnings. Then play (cues the user's player) and ask how it sounds.
+6. audit, fix warnings. Then play (cues the user's player) and ask how it sounds. After a small change, play with compare: true loads the version before it as B, so the user can switch A/B at the same moment (B key) and tell you which is better; the player can also restore B.
 7. Translate feedback: "more punch" = faster attack, louder/shorter transient, a little drive; "softer" = slower attack, lowpass, less drive; "less harsh" = lowpass or peak cut at 2–5 kHz; "bigger/heavier" = lower body, longer tail, reverb; "more retro" = square/pulse/chipnoise, crush; "cheaper/thinner" = remove low layers, highpass; "sounds like knocking / a drum" = something rings: lower filter q (≤ 2), drop pitched layers, lowpass the transient.
 8. export: "wav" or "godot-randomizer" (WAV variations + an AudioStreamRandomizer .tres).
 

@@ -97,7 +97,7 @@ function stopAll() {
   markPlaying(null);
 }
 
-function startBuffer(buf, { when = 0, rate = 1, offset = 0, track = true, variation, loop = false, loopStart = 0 } = {}) {
+function startBuffer(buf, { when = 0, rate = 1, offset = 0, track = true, variation, loop = false, loopStart = 0, dest = null } = {}) {
   const c = audio();
   const src = c.createBufferSource();
   src.buffer = buf;
@@ -107,7 +107,7 @@ function startBuffer(buf, { when = 0, rate = 1, offset = 0, track = true, variat
     src.loopEnd = buf.duration;
   }
   src.playbackRate.value = rate;
-  src.connect(out);
+  src.connect(dest ?? out);
   const at = c.currentTime + when;
   src.start(at, offset);
   active.add(src);
@@ -148,6 +148,23 @@ async function play(v = state.variation, offset = 0) {
   try {
     const buf = await getBuffer(v);
     const loop = !!state.info.loop;
+    if (ab.id) {
+      // A/B: both versions run in sync and the switch only moves the volume, so the same moment is compared.
+      const bbuf = await loadBuffer(versionQuery(v));
+      const c = audio();
+      const when = 0.03;
+      ab.gainA = c.createGain();
+      ab.gainB = c.createGain();
+      ab.gainA.connect(out);
+      ab.gainB.connect(out);
+      ab.gainA.gain.value = ab.side === "A" ? 1 : 0;
+      ab.gainB.gain.value = ab.side === "B" ? 1 : 0;
+      const a = startBuffer(buf, { when, offset, variation: v, loop, loopStart: state.info.loopStart ?? 0, dest: ab.gainA });
+      const b = startBuffer(bbuf, { when, offset: Math.min(offset, bbuf.duration), track: false, loop: ab.info?.loop ?? loop, loopStart: ab.info?.loopStart ?? 0, dest: ab.gainB });
+      markPlaying(v);
+      if (!loop) scheduleLoop(Math.max(a.duration, b.duration), () => play(v));
+      return;
+    }
     const { duration } = startBuffer(buf, { offset, variation: v, loop, loopStart: state.info.loopStart ?? 0 });
     markPlaying(v);
     if (!loop) scheduleLoop(duration, () => play(v));
@@ -201,6 +218,124 @@ function playMode(mode) {
   if (state.info && v >= 1 && v <= state.info.variations) selectVariation(v);
   return play(state.variation);
 }
+
+// ---------- A/B: compare with an earlier version ----------
+
+const ab = {
+  versions: [], // from /api/history: { id, at, changes, diff }
+  id: null, // the version playing as B
+  side: "A",
+  info: null, // B's length, level and loop (from /api/version)
+  gainA: null,
+  gainB: null,
+};
+
+function versionQuery(v) {
+  return String(new URLSearchParams({ name: state.current, v: String(v), version: ab.id }));
+}
+
+function ago(ms) {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 60) return `${s} s ago`;
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return new Date(ms).toLocaleDateString();
+}
+
+async function loadVersions() {
+  if (!state.current || !state.info) return;
+  try {
+    const r = await fetch(`/api/history?name=${encodeURIComponent(state.current)}`).then((x) => x.json());
+    ab.versions = r.versions ?? [];
+  } catch {
+    ab.versions = [];
+  }
+  if (ab.id && !ab.versions.some((v) => v.id === ab.id)) setCompare(null);
+  renderCompare();
+}
+
+async function setCompare(id) {
+  const wasPlaying = active.size > 0;
+  ab.id = id || null;
+  ab.side = "A";
+  ab.info = null;
+  renderCompare();
+  if (ab.id) {
+    try {
+      const q = new URLSearchParams({ name: state.current, id: ab.id, v: String(state.variation) });
+      ab.info = await fetch(`/api/version?${q}`).then((x) => x.json());
+    } catch {}
+    renderCompare();
+  }
+  refreshStrip();
+  if (wasPlaying) play(state.variation);
+}
+
+function setSide(side) {
+  if (!ab.id) return;
+  ab.side = side;
+  const c = audio();
+  // A 10 ms crossfade: no click, but no audible gap either.
+  if (ab.gainA) ab.gainA.gain.setTargetAtTime(side === "A" ? 1 : 0, c.currentTime, 0.003);
+  if (ab.gainB) ab.gainB.gain.setTargetAtTime(side === "B" ? 1 : 0, c.currentTime, 0.003);
+  renderCompare();
+  refreshStrip();
+}
+
+async function restoreB() {
+  if (!ab.id) return;
+  const r = await fetch("/api/restore", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: state.current, id: ab.id }),
+  });
+  const j = await r.json();
+  if (!r.ok) return toast(j.error ?? "Restore failed");
+  toast("Restored B as the current version (Undo brings the other one back).");
+  stopAll();
+  ab.id = null;
+  await loadSound(state.current, { keepState: true });
+}
+
+function renderCompare() {
+  const info = state.info;
+  const show = !!info && !info.error && ab.versions.length > 0;
+  $("comparePanel").hidden = !show;
+  if (!show) return;
+  const sel = $("versions");
+  sel.textContent = "";
+  const off = document.createElement("option");
+  off.value = "";
+  off.textContent = `Off · ${ab.versions.length} earlier version${ab.versions.length === 1 ? "" : "s"}`;
+  sel.append(off);
+  ab.versions.forEach((v, i) => {
+    const o = document.createElement("option");
+    o.value = v.id;
+    const what = v.changes < 0 ? "unreadable" : v.changes === 0 ? "same as now" : `${v.changes}${v.changes >= 40 ? "+" : ""} change${v.changes === 1 ? "" : "s"}`;
+    o.textContent = `−${i + 1} · ${ago(v.at)} · ${what}`;
+    sel.append(o);
+  });
+  sel.value = ab.id ?? "";
+  $("abGroup").hidden = !ab.id;
+  $("restoreB").hidden = !ab.id;
+  $("abA").classList.toggle("active", ab.side === "A");
+  $("abB").classList.toggle("active", ab.side === "B");
+  const v = ab.versions.find((x) => x.id === ab.id);
+  const bi = ab.info;
+  $("abInfo").textContent = !ab.id
+    ? "Pick an earlier version to hear it against now."
+    : `B: ${bi ? `${fmt.ms(bi.duration)}, ${fmt.db(bi.loudness, "LUFS")}` : "…"} · press B to switch while it plays`;
+  const ul = $("abDiff");
+  ul.hidden = !v || !v.diff.length;
+  ul.innerHTML = v
+    ? v.diff.map((d) => `<li><span class="path">${esc(d.path)}</span>: ${esc(d.from)} → <span class="to">${esc(d.to)}</span></li>`).join("")
+    : "";
+}
+
+$("versions").onchange = (e) => setCompare(e.target.value);
+$("abA").onclick = () => setSide("A");
+$("abB").onclick = () => setSide("B");
+$("restoreB").onclick = restoreB;
 
 // ---------- adaptive music: stems and clips, played the way the Godot export plays them ----------
 
@@ -651,6 +786,11 @@ function renderSound() {
 function refreshStrip() {
   if (!state.info || state.info.error) return;
   const w = Math.round(($("strip").clientWidth || 900) * Math.min(2, window.devicePixelRatio || 1));
+  if (ab.id && ab.side === "B" && !ad.shown) {
+    const q = new URLSearchParams({ name: state.current, v: String(state.variation), version: ab.id, w: String(w) });
+    $("stripImg").src = `/api/strip.png?${q}`;
+    return;
+  }
   if (ad.shown && state.info.adaptive) {
     const q = new URLSearchParams({ name: state.current, clip: ad.shown, w: String(w), t: state.info.updated });
     $("stripImg").src = `/api/strip.png?${q}`;
@@ -697,12 +837,14 @@ async function loadSound(name, { keepState = false } = {}) {
   }
   state.info = info;
   renderSound();
+  loadVersions();
 }
 
 async function select(name) {
   if (!name) return;
   if (name !== state.current) {
     stopAll();
+    Object.assign(ab, { versions: [], id: null, side: "A", info: null });
     state.current = name;
     state.info = null;
     renderList();
@@ -747,7 +889,11 @@ function connect() {
       if (fresh) {
         if (!ctx || ctx.state !== "running") toast(`Claude sent "${focus.name}". Click anywhere to enable sound, then press Space.`);
         else if ((focus.play.clip || focus.play.intensity) && state.info?.adaptive) adPlay(focus.play.clip || "main", focus.play.intensity);
-        else playMode(focus.play.variation);
+        else if (focus.play.compare) {
+          await loadVersions();
+          if (ab.versions[0]) await setCompare(ab.versions[0].id);
+          playMode(focus.play.variation);
+        } else playMode(focus.play.variation);
       }
     } else if (fresh) {
       toast(`Claude wants you to hear "${focus.name}".`, {
@@ -854,6 +1000,7 @@ document.addEventListener("keydown", (e) => {
   } else if (e.key === "Escape") stopAll();
   else if (e.key.toLowerCase() === "r") playRandom();
   else if (e.key.toLowerCase() === "a" && state.info?.adaptive) ad.playing ? stopAll() : adPlay("main");
+  else if (e.key.toLowerCase() === "b" && ab.id) setSide(ab.side === "A" ? "B" : "A");
   else if (e.key.toLowerCase() === "s") playSequence();
   else if (/^[1-9]$/.test(e.key) && state.info && Number(e.key) <= state.info.variations) {
     selectVariation(Number(e.key));

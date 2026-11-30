@@ -476,6 +476,7 @@ server.registerTool(
       variation: z.union([z.number().int().min(1), z.enum(["random", "sequence"])]).optional(),
       clip: z.string().optional().describe("Adaptive songs: play this clip (and switch between clips in the player)."),
       intensity: z.string().optional().describe("Adaptive songs: start at this intensity level."),
+      compare: z.boolean().optional().describe("Load the previous version as B so the user can switch A/B (B key) at the same moment. Use after a change when the difference is subtle."),
     },
   },
   async (a) =>
@@ -489,10 +490,11 @@ server.registerTool(
         nonce: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         ...(a.clip ? { clip: a.clip } : {}),
         ...(a.intensity ? { intensity: a.intensity } : {}),
+        ...(a.compare ? { compare: true } : {}),
       });
       if (!url) return ok(`The player is disabled or could not start, so nothing played. Ask the user to listen to an export instead.`);
       return ok(
-        `Sent "${name}" to the player at ${url} (it plays when the page is open and the user has clicked it once to allow sound; otherwise use open_player). Ask the user how it sounds.`,
+        `Sent "${name}" to the player at ${url} (it plays when the page is open and the user has clicked it once to allow sound; otherwise use open_player).${a.compare ? " The previous version is loaded as B: the user presses B to switch at the same moment." : ""} Ask the user how it sounds.`,
       );
     }),
 );

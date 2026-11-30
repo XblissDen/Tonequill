@@ -9,7 +9,8 @@ import { buildExport, buildSongExport, EXPORT_FORMATS, findGodotResDir, SONG_EXP
 import { renderStrip } from "../core/preview.ts";
 import { buildReport } from "../core/report.ts";
 import { docFromJSON, layerNames, newDoc, parseSpec, resolveSfx, type SfxDoc } from "../core/sfx.ts";
-import { MAIN_CLIP, newSongDoc, resolveSong, type SongDoc } from "../core/song.ts";
+import { specDiff } from "../core/edit.ts";
+import { MAIN_CLIP, newSongDoc, resolveSong, songDocFromJSON, type SongDoc } from "../core/song.ts";
 import { buildSongReport, harmonyText } from "../core/songreport.ts";
 import { renderClips, renderSong } from "../core/songsynth.ts";
 import { renderPianoRoll } from "../core/songview.ts";
@@ -165,9 +166,16 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
     return withSamples(base, [doc.spec, ...doc.sounds.values()]);
   };
 
-  const loadDoc = async (name: string): Promise<{ doc: SfxDoc; stamp: string }> => {
-    const doc = await ws.load(name);
+  /** The current sound, or an earlier version of it (A/B in the player). */
+  const loadDoc = async (name: string, version?: string | null): Promise<{ doc: SfxDoc; stamp: string }> => {
+    const doc = version ? docFromJSON(await ws.readVersion(name, version)) : await ws.load(name);
     return { doc, stamp: withSamples(doc.updated, doc.spec) };
+  };
+
+  const loadSongDoc = async (name: string, version?: string | null): Promise<SongDoc> => {
+    if (!version) return ws.loadSong(name);
+    const json = await ws.readVersion(name, version);
+    return songDocFromJSON(json, await ws.songSounds(json));
   };
 
   const handle = async (req: http.IncomingMessage, res: http.ServerResponse) => {
@@ -304,7 +312,7 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
       }
       if ((p === "/api/render.wav" || p === "/api/strip.png") && ws.kindOf(url.searchParams.get("name") ?? "") === "song") {
         const name = validateName(url.searchParams.get("name") ?? "");
-        const doc = await ws.loadSong(name);
+        const doc = await loadSongDoc(name, url.searchParams.get("version"));
         const clip = url.searchParams.get("clip");
         if (clip) {
           // Adaptive preview: one clip, its full mix or one stem ("stem" param).
@@ -348,7 +356,7 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
         const name = validateName(url.searchParams.get("name") ?? "");
         const v = Number(url.searchParams.get("v") ?? 1) || 1;
         const mute = parseMute(url.searchParams.get("mute"));
-        const { doc, stamp } = await loadDoc(name);
+        const { doc, stamp } = await loadDoc(name, url.searchParams.get("version"));
         const key = `${p}|${name}|${stamp}|${v}|${mute.join(",")}|${url.searchParams.get("w") ?? ""}`;
         const data = cached(key, () => {
           const r = render(resolveSfx(doc.spec, v), { mute });
@@ -359,6 +367,35 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
         res.writeHead(200, { "Content-Type": p.endsWith(".wav") ? "audio/wav" : "image/png", "Cache-Control": "no-store" });
         res.end(data);
         return;
+      }
+      if (p === "/api/history") {
+        // Earlier versions, each with what changed from it to now.
+        const name = validateName(url.searchParams.get("name") ?? "");
+        const now = JSON.parse(await ws.readRaw(name));
+        const versions = await Promise.all(
+          (await ws.versions(name)).map(async (v) => {
+            try {
+              const diff = specDiff(await ws.readVersion(name, v.id), now);
+              return { ...v, changes: diff.length, diff };
+            } catch (e) {
+              return { ...v, changes: -1, diff: [], error: (e as Error).message };
+            }
+          }),
+        );
+        return sendJSON(res, 200, { versions });
+      }
+      if (p === "/api/version") {
+        // One earlier version: its length and level, for the A/B panel.
+        const name = validateName(url.searchParams.get("name") ?? "");
+        const id = url.searchParams.get("id") ?? "";
+        if (ws.kindOf(name) === "song") {
+          const doc = await loadSongDoc(name, id);
+          const r = buildSongReport(doc.spec, doc.sounds).render;
+          return sendJSON(res, 200, { duration: r.duration, loudness: r.loudness, peakDb: r.peakDb, loopStart: r.loopStart, loop: r.loopStart !== null });
+        }
+        const { doc } = await loadDoc(name, id);
+        const r = render(resolveSfx(doc.spec, Number(url.searchParams.get("v") ?? 1) || 1));
+        return sendJSON(res, 200, { duration: r.samples.length / r.sampleRate, loudness: r.loudness, peakDb: r.peakDb, loopStart: 0, loop: r.loop !== null });
       }
       if (p === "/api/events") {
         res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
@@ -428,6 +465,17 @@ function createServer(ws: Workspace, port: number): { server: http.Server; stop:
       const name = validateName(body.name ?? "");
       const done = await ws.withLock(name, () => ws.undo(name));
       return sendJSON(res, 200, { undone: done, left: await ws.historyCount(name) });
+    }
+
+    if (req.method === "POST" && p === "/api/restore") {
+      const body = (await readBody(req)) as { name?: string; id?: string };
+      const name = validateName(body.name ?? "");
+      try {
+        await ws.withLock(name, () => ws.restoreVersion(name, body.id ?? ""));
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+      return sendJSON(res, 200, { restored: true });
     }
 
     if (req.method === "POST" && p === "/api/export") {

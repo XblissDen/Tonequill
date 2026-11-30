@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { analyze, loudnessMax, spectrumAt } from "../src/core/analysis.ts";
 import { audit } from "../src/core/audit.ts";
-import { applyLayerOp, setPath } from "../src/core/edit.ts";
+import { applyLayerOp, setPath, specDiff } from "../src/core/edit.ts";
 import { buildExport, buildSongExport } from "../src/core/export.ts";
 import { freqToNote, noteToFreq } from "../src/core/notes.ts";
 import { GUIDE } from "../src/core/guide.ts";
@@ -551,6 +551,51 @@ test("humanize: small, stable offsets per note; the written notes stay on the gr
   const a = renderSong(tight).samples;
   const b = renderSong(loose).samples;
   assert.ok(a.some((v, i) => Math.abs(v - b[i]) > 1e-3), "and it is heard");
+});
+
+// ---------- versions (A/B) ----------
+
+test("versions: newest first, readable, restorable (and the restore can be undone)", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "tonequill-test-"));
+  const ws = new Workspace(dir);
+  try {
+    await ws.save("ui/coin", newDoc(structuredClone(PRESETS.coin)));
+    assert.deepEqual(await ws.versions("ui/coin"), []);
+    const d = await ws.load("ui/coin");
+    d.spec.master = { ...(d.spec.master ?? {}), pitch: 5 };
+    await ws.save("ui/coin", d);
+    await new Promise((r) => setTimeout(r, 5));
+    d.spec.master = { ...(d.spec.master ?? {}), pitch: 7 };
+    await ws.save("ui/coin", d);
+    const versions = await ws.versions("ui/coin");
+    assert.equal(versions.length, 2);
+    assert.ok(versions[0].at >= versions[1].at, "newest first");
+    const before = (await ws.readVersion("ui/coin", versions[0].id)) as { master?: { pitch?: number } };
+    assert.equal(before.master?.pitch, 5, "-1 is what the last save replaced");
+    await assert.rejects(ws.readVersion("ui/coin", "../../coin.sfx.json"), /No version/);
+
+    await ws.restoreVersion("ui/coin", versions[1].id);
+    assert.equal((await ws.load("ui/coin")).spec.master?.pitch, undefined, "the original is back");
+    assert.equal((await ws.versions("ui/coin")).length, 3, "the replaced current went to history");
+    assert.ok(await ws.undo("ui/coin"));
+    assert.equal((await ws.load("ui/coin")).spec.master?.pitch, 7, "undo brings it back");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("specDiff names layers and bars, skips stamps, and stops at a limit", () => {
+  const a = { updated: "x", category: "ui", layers: [{ name: "body", wave: "square", freq: 440, env: { decay: 0.2 } }, { name: "tail", wave: "noise" }] };
+  const b = { updated: "y", category: "ui", layers: [{ name: "body", wave: "square", freq: [[0, 440], [0.1, 880]], env: { decay: 0.3 } }], master: { pitch: 2 } };
+  assert.deepEqual(specDiff(a, b), [
+    { path: "layers.body.freq", from: "440", to: "[[0,440],[0.1,880]]" },
+    { path: "layers.body.env.decay", from: "0.2", to: "0.3" },
+    { path: "layers.tail", from: '{"name":"tail","wave":"noise"}', to: "—" },
+    { path: "master", from: "—", to: '{"pitch":2}' },
+  ]);
+  const song = (bar3: string) => ({ tempo: 120, patterns: { A: { lead: ["C5 - - -", "D5 - - -", bar3] } } });
+  assert.deepEqual(specDiff(song("E5 - - -"), song("G5 - - -")), [{ path: "patterns.A.lead.2", from: '"E5 - - -"', to: '"G5 - - -"' }]);
+  assert.equal(specDiff({ x: Array.from({ length: 60 }, (_, i) => `${i}`) }, { x: Array.from({ length: 60 }, (_, i) => `${i}!`) }, 5).length, 5);
 });
 
 // ---------- pattern variations ----------

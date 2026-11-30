@@ -256,6 +256,8 @@ await call("render_preview", { name: "smoke/adaptive", clip: "battle" });
 t = await call("export", { name: "smoke/adaptive", format: "godot-adaptive" });
 has(t, "adaptive_battle_lead.wav");
 has(t, "tonequill_music.gd");
+t = await call("play", { name: "smoke/theme", compare: true });
+assert.match(t, /disabled/);
 t = await call("play", { name: "smoke/adaptive", clip: "battle", intensity: "full" });
 assert.match(t, /disabled/);
 await call("play", { name: "presets/coin", clip: "battle" }, true);
