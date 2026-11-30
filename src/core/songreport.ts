@@ -2,7 +2,7 @@
 import { db, LOOP_LOUDNESS_WINDOW, loopSeam, loudnessMax } from "./analysis.ts";
 import type { Finding } from "./audit.ts";
 import { detectChord, inKey, noteName, romanNumeral, type Chord } from "./theory.ts";
-import { adaptiveOf, DEFAULT_TRANSITION, MAIN_CLIP, noteSpans, type Adaptive, type NoteEvent, type Song, type SongSpec, type SoundLibrary, type Transition } from "./song.ts";
+import { adaptiveOf, DEFAULT_TRANSITION, isDerived, MAIN_CLIP, noteSpans, type Adaptive, type NoteEvent, type Song, type SongSpec, type SoundLibrary, type Transition } from "./song.ts";
 import { renderClips, type ClipRender, type SongRendered } from "./songsynth.ts";
 
 /** Semitones an event's written notes are shifted by when they sound (instrument transpose + master pitch). */
@@ -230,6 +230,14 @@ export function songAudit(spec: SongSpec, song: Song, r: SongRendered, extra: re
   const used = new Set(songs.flatMap((s) => s.events.map((e) => e.channel)));
   for (const n of Object.keys(song.instruments)) if (!used.has(n)) out.push({ level: "info", text: `instrument "${n}" never plays.` });
   const inSeq = new Set([...spec.sequence, ...Object.values(spec.clips ?? {}).flatMap((c) => c.sequence)]);
+  // A pattern made from another one plays it too.
+  for (const stack = [...inSeq]; stack.length; ) {
+    const d = spec.patterns[stack.pop()!];
+    if (isDerived(d) && !inSeq.has(d.from)) {
+      inSeq.add(d.from);
+      stack.push(d.from);
+    }
+  }
   const where = spec.clips ? "any clip" : "the sequence";
   for (const p of Object.keys(spec.patterns)) if (!inSeq.has(p)) out.push({ level: "info", text: `pattern "${p}" is not in ${where}.` });
 

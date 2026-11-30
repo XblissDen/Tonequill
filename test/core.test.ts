@@ -553,6 +553,61 @@ test("humanize: small, stable offsets per note; the written notes stay on the gr
   assert.ok(a.some((v, i) => Math.abs(v - b[i]) > 1e-3), "and it is heard");
 });
 
+// ---------- pattern variations ----------
+
+test("patterns made from patterns: bars, drop, transpose, degrees in key, set lines and bars", () => {
+  const A = {
+    lead: ["C5 - E5 - G5 - E5 - C5 - - - . . . .", "D5 - F5 - A5 - F5 - D5 - - - . . . ."],
+    bass: ["C3 - - - - - - - G2 - - - - - - -", "D3 - - - - - - - A2 - - - - - - -"],
+    drums: ["k . h . s . h . k . h . s . h .", "k . h . s . h . k . h . s . s s"],
+  };
+  const spec = parseSongSpec({
+    tempo: 120,
+    key: "C major",
+    instruments: { lead: { preset: "chip-lead" }, bass: { preset: "chip-bass" }, drums: { preset: "chip-kit" } },
+    patterns: {
+      A,
+      up: { from: "A", degrees: 2 },
+      oct: { from: "A", transpose: { lead: 12 } },
+      tail: { from: "A", bars: [2, 2], drop: ["drums"] },
+      end: { from: "up", set: { "lead:2": "B5 - - - G5 - - - C6 - - - - - - -" } },
+      unused: { from: "A", transpose: -12 },
+    },
+    sequence: ["A", "up", "oct", "tail", "end"],
+  });
+  const song = resolveSong(spec);
+  const lead = (bar: number) => song.events.filter((e) => e.channel === "lead" && e.bar === bar).map((e) => noteName(e.midis[0], song.key)).join(" ");
+  assert.equal(lead(2), "E5 G5 B5 G5 E5", "a third up along C major");
+  assert.equal(lead(3), "F5 A5 C6 A5 F5");
+  assert.equal(lead(4), "C6 E6 G6 E6 C6", "only the lead an octave up");
+  assert.equal(song.events.find((e) => e.channel === "bass" && e.bar === 4)!.midis[0], song.events.find((e) => e.channel === "bass" && e.bar === 0)!.midis[0]);
+  assert.equal(lead(6), "D5 F5 A5 F5 D5", "bar 2 of A alone");
+  assert.equal(song.events.filter((e) => e.channel === "drums" && e.bar === 6).length, 0, "drums dropped");
+  assert.equal(lead(8), "B5 G5 C6", "set rewrote one bar of a made pattern");
+  assert.equal(lead(7), "E5 G5 B5 G5 E5", "the other bar kept");
+  assert.equal(song.bars, 9);
+  assert.match(harmonyText(song), /3–4 up: Em \(iii\) · F \(IV\)/);
+
+  const rep = buildSongReport(spec);
+  const unused = rep.findings.filter((f) => /is not in the sequence/.test(f.text)).map((f) => f.text);
+  assert.deepEqual(unused, ['pattern "unused" is not in the sequence.'], "A counts as played through the patterns made from it");
+
+  const bad: [Record<string, unknown>, RegExp][] = [
+    [{ x: { from: "y" }, y: { from: "x" } }, /made from each other in a circle: x → y → x|y → x → y/],
+    [{ x: { from: "Z" } }, /patterns\.x\.from: no pattern "Z"/],
+    [{ x: { from: "A", bars: [2, 3] } }, /patterns\.x\.bars: "A" has 2 bar\(s\)/],
+    [{ x: { from: "A", transpose: { drums: 2 } } }, /drums have no pitch to move/],
+    [{ x: { from: "A", set: { lead: "C5 - - - - - - - - - - - - - - -" } } }, /set\.lead: has 1 bar\(s\); this pattern has 2/],
+    [{ x: { from: "A", set: { "lead:3": "C5 - - - - - - - - - - - - - - -" } } }, /this pattern has bars 1…2/],
+    [{ x: { from: "A", drop: ["lead", "bass", "drums"] } }, /nothing is left to play/],
+    [{ x: { from: "A", transpos: 2 } }, /Unrecognized key: "transpos"/],
+  ];
+  for (const [extra, re] of bad) {
+    assert.throws(() => parseSongSpec({ ...structuredClone(spec), patterns: { A, ...extra }, sequence: ["A"] }), re, JSON.stringify(extra));
+  }
+  assert.throws(() => parseSongSpec({ ...structuredClone(spec), key: undefined, patterns: { A, x: { from: "A", degrees: 1 } }, sequence: ["x"] }), /degrees: steps along the key need the song's key/);
+});
+
 // ---------- recorded samples ----------
 
 /** A test recording: sine at freq for seconds, fading out linearly (so reversing it is audible). */

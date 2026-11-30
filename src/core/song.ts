@@ -51,6 +51,25 @@ export const zInstrument = z
 
 const zLine = z.union([z.string(), z.array(z.string()).min(1)]);
 
+const zShift = z.union([z.number().int().min(-48).max(48), z.record(z.string(), z.number().int().min(-48).max(48))]);
+
+/** A pattern made from another one: fewer bars or parts, moved up or down, some lines or bars rewritten. */
+const zDerived = z
+  .object({
+    from: z.string().describe("The pattern this one is made from (it may itself be made from another)."),
+    bars: z.tuple([z.number().int().min(1), z.number().int().min(1)]).optional().describe("[first, last] bars of it to keep (1-based)."),
+    drop: z.array(z.string()).optional().describe("Instruments left out: a breakdown, a solo."),
+    transpose: zShift.optional().describe("Semitones for every melodic line, or {instrument: semitones}. Drums stay."),
+    degrees: zShift
+      .optional()
+      .describe("Steps along the song's key, so the shape stays in key (a melodic sequence: 1 = a step up, 2 = a third). Or {instrument: steps}."),
+    set: z
+      .record(z.string(), zLine)
+      .optional()
+      .describe('Lines written over the result: "lead" (the whole line, or a new instrument) or "lead:4" (bar 4 only).'),
+  })
+  .strict();
+
 const zHumanize = z
   .object({
     time: z.number().min(0).max(40).optional().describe("± ms of random timing per note (5–12 feels played; tight drums 3–6)."),
@@ -97,7 +116,9 @@ export const zSongSpec = z
     key: z.string().optional().describe('e.g. "A minor", "C major", "D dorian"; notes outside it are flagged.'),
     seed: z.number().int().optional(),
     instruments: z.record(z.string(), zInstrument),
-    patterns: z.record(z.string(), z.record(z.string(), zLine)),
+    patterns: z
+      .record(z.string(), z.union([zDerived, z.record(z.string(), zLine)]))
+      .describe('Pattern → instrument → bars of steps; or {"from": "A", "transpose" | "degrees" | "bars" | "drop" | "set": …} for a variation of another pattern.'),
     sequence: z.array(z.string()).min(1).max(512).describe("Pattern names in play order."),
     loop: zLoop,
     humanize: zHumanize.optional().describe("Small random timing and level changes per note, so parts sound played rather than sequenced (off by default)."),
@@ -300,6 +321,7 @@ function hitSpec(hit: KitHit, path: string, sounds?: SoundLibrary): SfxSpec {
 function resolveInstrument(name: string, raw: InstrumentSpec, seed: number, sounds?: SoundLibrary): Instrument {
   const path = `instruments.${name}`;
   if (!NAME_RE.test(name)) fail(path, "instrument names are letters, digits, - and _ (start with a letter).");
+  if (name === "from") fail(path, '"from" is reserved (it makes a pattern from another one); pick another instrument name.');
   const given = [raw.preset, raw.layers, raw.drums, raw.sound].filter((x) => x !== undefined).length;
   if (given !== 1) fail(path, "give exactly one of preset, layers, drums or sound.");
   const fromSound = raw.sound ? soundSpec(raw.sound, sounds, `${path}.sound`) : undefined;
@@ -353,6 +375,28 @@ function resolveInstrument(name: string, raw: InstrumentSpec, seed: number, soun
     arpRate: raw.arpRate ?? 30,
     random,
   };
+}
+
+type DerivedPattern = z.infer<typeof zDerived>;
+
+/** A pattern written as {"from": …} rather than as lines. */
+export function isDerived(p: unknown): p is DerivedPattern {
+  return typeof p === "object" && p !== null && typeof (p as { from?: unknown }).from === "string";
+}
+
+/** Moves a note n steps along the key's scale; a note outside the key keeps its distance from the step below it. */
+function moveInKey(key: Key, midi: number, n: number): number {
+  const scale = [...key.pcs].map((p) => (((p - key.tonic) % 12) + 12) % 12).sort((a, b) => a - b);
+  const rel = midi - key.tonic;
+  const oct = Math.floor(rel / 12);
+  const pcRel = rel - oct * 12;
+  let i = scale.length - 1;
+  while (i > 0 && scale[i] > pcRel) i--;
+  const offset = pcRel - scale[i];
+  const j = i + n;
+  const len = scale.length;
+  const octs = Math.floor(j / len);
+  return key.tonic + 12 * (oct + octs) + scale[((j % len) + len) % len] + offset;
 }
 
 interface Token {
@@ -546,11 +590,85 @@ export function resolveSong(spec: SongSpec, sounds?: SoundLibrary, clip: string 
   const instruments: Record<string, Instrument> = {};
   for (const n of names) instruments[n] = resolveInstrument(n, spec.instruments[n], seed, sounds);
 
-  // Parse every pattern once: channel → bars of tokens.
+  // Parse every pattern once: channel → bars of tokens. Derived patterns are built from their base.
   const parsed = new Map<string, { bars: number; lines: Map<string, Token[][]> }>();
-  for (const [pname, chans] of Object.entries(spec.patterns)) {
+  const parseLine = (ch: string, line: string | string[], where: string): Token[][] => {
+    const inst = instruments[ch];
+    if (!inst) fail(where, `no instrument "${ch}" (instruments: ${names.join(", ")}).`);
+    return lineBars(line, barSteps, beats, steps, where).map((bar, bi) =>
+      bar.map((t, si) => parseToken(t, inst.kind === "drums" ? inst : null, `${where} bar ${bi + 1} step ${si + 1}`)),
+    );
+  };
+  const building: string[] = [];
+  const derive = (pname: string, d: DerivedPattern): { bars: number; lines: Map<string, Token[][]> } => {
     const ppath = `patterns.${pname}`;
-    if (!NAME_RE.test(pname)) fail(ppath, "pattern names are letters, digits, - and _ (start with a letter).");
+    if (!spec.patterns[d.from]) fail(`${ppath}.from`, `no pattern "${d.from}" (patterns: ${Object.keys(spec.patterns).join(", ")}).`);
+    if (building.includes(d.from)) fail(`${ppath}.from`, `patterns are made from each other in a circle: ${[...building, d.from].join(" → ")}.`);
+    const base = build(d.from);
+    let bars = base.bars;
+    let lines = new Map([...base.lines].map(([ch, bs]) => [ch, bs.map((bar) => bar.map((t) => ({ ...t, midis: [...t.midis], hits: [...t.hits] })))]));
+    if (d.bars) {
+      const [a, b] = d.bars;
+      if (a > b || b > bars) fail(`${ppath}.bars`, `"${d.from}" has ${bars} bar(s); give [first, last] within 1…${bars}.`);
+      lines = new Map([...lines].map(([ch, bs]) => [ch, bs.slice(a - 1, b)]));
+      bars = b - a + 1;
+    }
+    for (const ch of d.drop ?? []) {
+      if (!instruments[ch]) fail(`${ppath}.drop`, `no instrument "${ch}" (instruments: ${names.join(", ")}).`);
+      lines.delete(ch);
+    }
+    const shift = (v: DerivedPattern["transpose"], field: "transpose" | "degrees", move: (m: number, n: number) => number) => {
+      if (v === undefined) return;
+      const per = typeof v === "number" ? null : v;
+      if (per) {
+        for (const ch of Object.keys(per)) {
+          if (!instruments[ch]) fail(`${ppath}.${field}`, `no instrument "${ch}" (instruments: ${names.join(", ")}).`);
+          if (instruments[ch].kind === "drums") fail(`${ppath}.${field}.${ch}`, "drums have no pitch to move.");
+        }
+      }
+      for (const [ch, bs] of lines) {
+        const n = per ? (per[ch] ?? 0) : (v as number);
+        if (!n || instruments[ch].kind === "drums") continue;
+        for (const bar of bs) for (const t of bar) t.midis = t.midis.map((m) => move(m, n));
+      }
+    };
+    shift(d.transpose, "transpose", (m, n) => m + n);
+    if (d.degrees !== undefined && !key) fail(`${ppath}.degrees`, 'steps along the key need the song\'s key (e.g. "key": "C major"); use transpose for semitones.');
+    shift(d.degrees, "degrees", (m, n) => moveInKey(key!, m, n));
+    for (const [target, line] of Object.entries(d.set ?? {})) {
+      const where = `${ppath}.set.${target}`;
+      const m = /^([^:]+)(?::(\d+))?$/.exec(target);
+      const ch = m?.[1] ?? target;
+      if (m?.[2] === undefined) {
+        const toks = parseLine(ch, line, where);
+        if (toks.length !== bars) fail(where, `has ${toks.length} bar(s); this pattern has ${bars}.`);
+        lines.set(ch, toks);
+      } else {
+        const bi = Number(m[2]);
+        if (bi < 1 || bi > bars) fail(where, `this pattern has bars 1…${bars}.`);
+        const toks = parseLine(ch, line, where);
+        if (toks.length !== 1) fail(where, `replaces one bar; got ${toks.length}.`);
+        const rest = (): Token => ({ kind: "rest", midis: [], hits: [], velocity: 0, arp: false });
+        const bs = lines.get(ch) ?? Array.from({ length: bars }, () => Array.from({ length: barSteps }, rest));
+        bs[bi - 1] = toks[0];
+        lines.set(ch, bs);
+      }
+    }
+    if (!lines.size) fail(ppath, "nothing is left to play (every line was dropped).");
+    return { bars, lines };
+  };
+  const build = (pname: string): { bars: number; lines: Map<string, Token[][]> } => {
+    const have = parsed.get(pname);
+    if (have) return have;
+    const raw = spec.patterns[pname];
+    building.push(pname);
+    const out = isDerived(raw) ? derive(pname, raw) : plain(pname, raw);
+    building.pop();
+    parsed.set(pname, out);
+    return out;
+  };
+  const plain = (pname: string, chans: Record<string, string | string[]>): { bars: number; lines: Map<string, Token[][]> } => {
+    const ppath = `patterns.${pname}`;
     const lines = new Map<string, Token[][]>();
     let bars = -1;
     let first = "";
@@ -569,7 +687,11 @@ export function resolveSong(spec: SongSpec, sounds?: SoundLibrary, clip: string 
       );
     }
     if (bars < 0) fail(ppath, "the pattern has no lines.");
-    parsed.set(pname, { bars, lines });
+    return { bars, lines };
+  };
+  for (const pname of Object.keys(spec.patterns)) {
+    if (!NAME_RE.test(pname)) fail(`patterns.${pname}`, "pattern names are letters, digits, - and _ (start with a letter).");
+    build(pname);
   }
 
   const events: NoteEvent[] = [];

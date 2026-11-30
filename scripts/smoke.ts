@@ -152,6 +152,16 @@ t = await call("edit_song", {
   ],
 });
 assert.match(t, /intro 1 bar\(s\), loops from bar 2/);
+t = await call("edit_song", {
+  name: "smoke/theme",
+  set: [
+    { path: "patterns.A2", value: { from: "A", degrees: 1, set: { "lead:4": "C5 - - - G4 - - - C5 - - - - - . ." } } },
+    { path: "sequence", value: ["intro", "A", "A2"] },
+  ],
+});
+assert.match(t, /A2: Dm \(ii\)/);
+await call("edit_song", { name: "smoke/theme", set: [{ path: "patterns.A2.from", value: "nope" }] }, true);
+await call("edit_song", { name: "smoke/theme", set: [{ path: "sequence", value: ["intro", "A", "A"] }, { path: "patterns.A2", value: null }] });
 t = await call("get_song", { name: "smoke/theme" });
 assert.match(t, /"sequence": \["intro", "A", "A"\]/);
 await call("render_preview", { name: "smoke/theme", fromBar: 1, toBar: 5 });

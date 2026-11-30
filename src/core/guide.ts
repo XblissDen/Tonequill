@@ -242,6 +242,7 @@ Format:
 - key: notes outside it are flagged (with bar and step); "C chromatic" turns the check off. master: fx on everything, level target (default -18 LUFS over 3 s), pitch (transposes all melodic parts).
 - loop: the sequence index where the loop restarts: 0 (default) loops everything, 1 after a one-pattern intro, false for jingles. Ringing past the end is folded into the loop start, as a real repeat would.
 - edit_song set paths: "patterns.A.lead.2" replaces bar 3 of that line, "patterns.B" adds a pattern, "sequence", "tempo", "instruments.bass.transpose".
+- Variations without copying: a pattern {"from": "A", …} is A changed by, in this order: "bars": [3, 4] (only those bars), "drop": ["lead"] (a breakdown), "transpose": 2 (semitones; or {"lead": 12}; drums stay), "degrees": 1 (steps along the key, so it stays in key: the same tune a step or, with 2, a third higher, as a sequence), "set": {"lead:4": "…"} (one bar rewritten: a different ending) or {"lead": [...]} (a whole line, or a new part). Made patterns can be made from again. Use it for A' (A with a new last bar), an answer phrase, a key change for the last round ("transpose": 2 on everything), a drums-only intro ("drop" the rest).
 
 Instruments:
 - Chip: chip-lead (25% pulse, delayed vibrato), chip-square (hollow, harmony), chip-arp (thin, fast arpeggios), chip-bass (NES triangle), chip-kit (noise drums).

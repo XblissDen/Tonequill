@@ -306,9 +306,9 @@ const zSongInput = z
       .record(z.string(), z.record(z.string(), z.unknown()))
       .describe(`name → {preset}, {layers}, {drums} or {sound} (a workspace sound effect), plus transpose, fx, gain, pan (-1…1), poly, humanize. Presets: ${[...Object.keys(MELODIC), ...Object.keys(KITS)].join(", ")}.`),
     patterns: z
-      .record(z.string(), z.record(z.string(), z.union([z.string(), z.array(z.string())])))
+      .record(z.string(), z.record(z.string(), z.unknown()))
       .describe(
-        'pattern → instrument → bars of steps. Melodic: "C4", "C4+E4+G4" chord, "C4,E4,G4" arpeggio, "~E4" glide, "-" hold, "." rest; drums: kit keys "k", "s", "h", "k+h"; "!" accent, "?" soft. One string per bar (array) or bars split by "|".',
+        'pattern → instrument → bars of steps. Melodic: "C4", "C4+E4+G4" chord, "C4,E4,G4" arpeggio, "~E4" glide, "-" hold, "." rest; drums: kit keys "k", "s", "h", "k+h"; "!" accent, "?" soft. One string per bar (array) or bars split by "|". Or a variation of another pattern: {"from": "A", "transpose", "degrees", "bars", "drop", "set"} (guide topic music).',
       ),
     sequence: z.array(z.string()).describe("Pattern names in play order."),
     loop: z.union([z.boolean(), z.number().int()]).optional().describe("Sequence index the loop restarts at (default 0); false = no loop."),
